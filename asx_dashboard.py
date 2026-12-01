@@ -1763,6 +1763,39 @@ def market_is_due(mkt: str) -> bool:
     return datetime.fromisoformat(prev["builtUtc"]) < last_close_due(mkt)
 
 
+SNAP_FIELDS = ["trailingPE", "forwardPE", "priceToBook", "ebitda", "totalRevenue", "freeCashflow", "operatingCashflow",
+               "netIncomeToCommon", "totalDebt", "totalCash", "revenueGrowth", "earningsGrowth", "grossMargins",
+               "operatingMargins", "profitMargins", "returnOnEquity", "returnOnAssets", "debtToEquity", "currentRatio",
+               "trailingAnnualDividendYield", "payoutRatio", "targetMeanPrice", "fscore", "fx", "fetched"]
+
+
+def save_snapshot(payload: dict) -> None:
+    """Keep a dated copy of each company's price and scoring inputs, so we can later check
+    whether high-scoring stocks went on to do better (cache/snapshots/<market>_<date>.csv.gz)."""
+    try:
+        rows, fund = [], payload.get("fund") or {}
+        cols = payload.get("cols") or []
+        for vals in payload.get("rows") or []:
+            r = dict(zip(cols, vals))
+            f = fund.get(r.get("code")) or {}
+            row = {k: r.get(k) for k in ("code", "sector", "group", "cap", "price", "mcap", "chg", "avgturn", "offhi")}
+            row.update({k: f.get(k) for k in SNAP_FIELDS})
+            ep, q = f.get("ep") or {}, f.get("q") or {}
+            row["ep_ok"], row["ep_disagree"] = ep.get("ok"), bool(ep.get("disagree"))
+            row["latest_period"] = fund_period_end(f) if f else None
+            shares = [x["v"] for x in f.get("shares_y") or [] if x.get("v")]
+            row["shares_last"], row["shares_first"], row["shares_n"] = (shares[-1], shares[0], len(shares)) if shares else (None, None, 0)
+            rows.append(row)
+        if not rows:
+            return
+        d = CACHE / "snapshots"
+        d.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(rows).to_csv(d / f"{payload['id']}_{payload['marketDate']}.csv.gz", index=False, compression="gzip")
+        log(f"  snapshot saved: {len(rows)} companies")
+    except Exception as e:  # noqa: BLE001
+        log(f"  snapshot skipped: {e}")
+
+
 def save_market(payload: dict) -> None:
     CACHE.mkdir(exist_ok=True)
     (CACHE / f"market_{payload['id']}.json").write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
@@ -1838,6 +1871,7 @@ def main():
             try:
                 built[mk] = build_market(mk, args, watch[mk])
                 save_market(built[mk])
+                save_snapshot(built[mk])
             except Exception as e:  # noqa: BLE001
                 log(f"{mk} skipped: {e}")
         # Markets not rebuilt this run (or that failed) keep their last saved version,
