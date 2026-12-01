@@ -1605,7 +1605,9 @@ def sec_insiders(market_date, codes: set[str], minutes: float) -> dict:
         f"{len(tx)} companies with trades")
     out = {}
     for c, v in tx.items():
-        buys, sells = [x for x in v if x["t"] == "P"], [x for x in v if x["t"] == "S"]
+        # Large holders (10% owners such as funds) are listed but don't count as insider buying
+        buys = [x for x in v if x["t"] == "P" and x.get("role") != "10% owner"]
+        sells = [x for x in v if x["t"] == "S" and x.get("role") != "10% owner"]
         out[c] = {"days": covered, "buyVal": sum(x["val"] for x in buys), "sellVal": sum(x["val"] for x in sells),
                   "buyers": sorted({x["who"] for x in buys}), "sellers": len({x["who"] for x in sells}),
                   "recent": sorted(v, key=lambda x: x["d"], reverse=True)[:10]}

@@ -81,6 +81,7 @@ jobs:
           EULERPOOL_API_KEY: ${{ secrets.EULERPOOL_API_KEY }}
           EP_MINUTES: ${{ inputs.fund_minutes && '120' || '25' }}
           SECQ_MINUTES: ${{ inputs.fund_minutes && '150' || '30' }}
+          INS_MINUTES: ${{ inputs.fund_minutes && '100' || '12' }}
           MARKETS: ${{ steps.gate.outputs.markets }}
           AUTO: ${{ steps.gate.outputs.auto }}
           FULL: ${{ inputs.fundamentals_full && '--fundamentals-full' || '' }}

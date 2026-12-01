@@ -1589,7 +1589,7 @@ function insiderPanel(f){ const x=f.ins; if(M.id!=="US") return null;
   sec.append(el("p",{class:"note",text:`Bought ${money(x.buyVal)}${x.buyers.length?` (${x.buyers.length} insider${x.buyers.length>1?"s":""})`:""}; sold ${money(x.sellVal)}${x.sellers?` (${x.sellers})`:""}. Open-market trades only; grants and option exercises are left out.`}));
   const t=el("table",{class:"htable"}); t.append(el("thead",null,el("tr",null,...["Date","Who","Trade","Value"].map((h,i)=>el("th",{class:i>2?"num":"",text:h})))));
   const tb=el("tbody"); (x.recent||[]).slice(0,8).forEach(r=>tb.append(el("tr",null,el("td",{text:dshort(r.d)}),
-    el("td",{title:r.role},r.who,el("small",{style:"display:block;color:var(--muted)",text:r.role})),
+    el("td",{title:r.role},r.who,el("small",{style:"display:block;color:var(--muted)",text:r.role==="10% owner"?"Large holder (10%+), not counted above":r.role})),
     el("td",{class:r.t==="P"?"up":"down",text:r.t==="P"?"Bought":"Sold"}),el("td",{class:"num",text:money(r.val)}))));
   t.append(tb); sec.append(el("div",{class:"tblwrap"},t));
   if(x.days<60) sec.append(el("p",{class:"note",text:`Covers ${x.days} of the last 90 days' filings so far; older days are still being collected.`}));
