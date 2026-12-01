@@ -1,0 +1,20 @@
+name: Probe (temporary)
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "86dbb76"}
+      - uses: actions/checkout@v4
+        with: {path: cur}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q -r requirements.txt playwright && python -m playwright install --with-deps chromium >/dev/null 2>&1
+      - uses: actions/cache/restore@v4
+        with: {path: cache, key: market-cache-none, restore-keys: market-cache-}
+      - run: |
+          cp cur/asx_dashboard.py cur/dashboard_template.html .
+          git -C cur log --oneline -1
+          python asx_dashboard.py --markets none --scheduled >/dev/null 2>&1; ls -la output | head
+          python cur/tools/probe_page.py "$PWD/output/asx_dashboard_latest.html"
