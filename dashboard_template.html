@@ -928,6 +928,29 @@ function links(r,f){ const c=r.code;
 
 
 // ---------- value finder ----------
+// Industry models: some measures don't mean much for some industries, so they are left out of the score
+const IND_GROUPS={
+  bank:{AU:["Banks"],US:["Banks","Commercial Banks","Major Banks","Savings Institutions"]},
+  insurer:{AU:["Insurance"],US:["Accident &Health Insurance","Life Insurance","Property-Casualty Insurers","Specialty Insurers"]},
+  reit:{AU:["Equity Real Estate Investment Trusts (REITs)"],US:["Real Estate Investment Trusts"]},
+  resources:{AU:["Materials","Energy"],US:["Coal Mining","Integrated oil Companies","Oil & Gas Production","Oilfield Services/Equipment","Oil Refining/Marketing",
+    "Metal Mining","Precious Metals","Other Metals and Minerals","Steel/Iron Ore","Mining & Quarrying of Nonmetallic Minerals (No Fuels)","Aluminum"]},
+};
+const IND={
+  bank:{name:"Bank",skip:["evEbitda","evSales","fcfY","om","gm","de","ndEbitda","cr","netCash","fsN","r40","runwayM"],
+    note:"Valued on P/E, price to book and dividend; quality on return on equity and assets. Debt and cash-flow measures are left out because lending and deposits are a bank's business."},
+  insurer:{name:"Insurer",skip:["evEbitda","evSales","gm","ndEbitda","cr","de","r40","runwayM"],
+    note:"Valued on P/E, price to book and dividend; quality on return on equity. Debt and EBITDA measures are left out; they don't fit insurers' balance sheets."},
+  reit:{name:"Property trust",skip:["pe","gm","cr","r40","runwayM"],
+    note:"Valued on price to book (close to price against net assets), dividend yield, EV/EBITDA and cash flow. P/E is left out because property revaluations swing reported profit."},
+  resources:{name:"Miner or energy company",skip:["pe","r40","runwayM","divYm"],
+    note:"Profits swing with commodity prices, so P/E is left out; valued on EV/EBITDA, cash flow, sales and book value, with weight on net cash and debt cover."},
+  growth:{name:"Loss-making growth company",skip:["pe","evEbitda","fcfY","roe","roa","om","ndEbitda","fsN","divYm"],
+    note:"Not yet profitable, so valued on EV/sales; quality on gross margin and the Rule of 40 (revenue growth plus cash-flow margin); balance sheet on cash runway and net cash."},
+};
+function industryOf(r,m){ for(const k of ["bank","insurer","reit","resources"]) if((IND_GROUPS[k][M.id]||[]).includes(r.group)) return k;
+  if(m&&m.loss&&["Information Technology","Health Care","Communication Services"].includes(r.sector)) return "growth";
+  return "general"; }
 const PILLARS=[["v","Value","Cheap against earnings, cash flow, assets and sales"],["g","Growth","How fast revenue and earnings are growing"],["q","Quality","How profitable the business is"],["b","Balance sheet","Debt levels and financial health"]];
 const P1=x=>pct(x*100,1);
 const METRICS={
@@ -949,6 +972,10 @@ const METRICS={
   netCash:{label:"Net cash, share of market cap",dir:1,fmt:x=>pct(x*100,0),p:"b"},
   fsN:{label:"Piotroski F-score",dir:1,fmt:x=>num(x,1)+" of 9",p:"b"},
   dil:{label:"Share count change a year",dir:-1,fmt:P1,p:"q"},
+  divYm:{label:"Dividend yield",dir:1,fmt:P1,p:"v",only:["bank","insurer","reit"]},
+  histDisc:{label:"Valuation against its own 5-year median",dir:-1,fmt:x=>x<0?`${pct(Math.abs(x)*100,0).slice(1)} below`:`${pct(x*100,0).slice(1)} above`,p:"v"},
+  r40:{label:"Rule of 40 (revenue growth + cash-flow margin)",dir:1,fmt:P1,p:"q",only:["growth"]},
+  runwayM:{label:"Cash runway, months",dir:1,fmt:x=>x>=60?"5+ years":num(x,0),p:"b",only:["growth"]},
 };
 const PRESETS=[
   {id:"balanced",name:"Balanced",desc:"Cheap, growing, profitable and financially sound, weighed evenly.",w:{v:35,g:20,q:25,b:20},f:{}},
@@ -966,7 +993,7 @@ const VF_NUM=[ // id, label, metric, kind, scale
   ["minROE","Min return on equity, %","roe","min",100],["maxDE","Max debt to equity, %","de","max",1],["minNetCash","Min net cash, % of market cap","netCash","min",100],
   ["minF","Min F-score (0–9)","fscore","min",1],["maxOffHi","At least this % below 52-week high","offhi","off",1],
   ["minDiv","Min dividend yield, %","divY","min",100],["maxPayout","Max payout ratio, %","payout","max",100],["minM3","Min 3-month return, %","m3","rmin",1],["minRunway","Min cash runway, months (if burning cash)","runway","runway",1],["maxDil","Max share count growth a year, %","dil","dilmax",100]];
-const VF_BOOL=[["profit","Profitable only"],["fcfPos","Positive free cash flow"],["improving","Latest results improving"],["noRed","No red flags"],["hideLow","Hide doubtful data"],["onlyNew","Only new since your last visit"]];
+const VF_BOOL=[["belowHist","Cheaper than its own 5-year median"],["insBuy","Insider buying, last 90 days (US)"],["profit","Profitable only"],["fcfPos","Positive free cash flow"],["improving","Latest results improving"],["noRed","No red flags"],["hideLow","Hide doubtful data"],["onlyNew","Only new since your last visit"]];
 const defaultVF=()=>({preset:"balanced",w:{...PRESETS[0].w},f:{hideLow:true},rel:"sector",page:0,sortKey:"score",sortDir:-1});
 
 function fm(r){
@@ -1013,6 +1040,12 @@ function fm(r){
   const om=(f.oi_y||[]).map(p=>{ const rv=(f.rev_y||[]).find(q=>q.p===p.p); return rv&&isNum(rv.v)&&rv.v>0&&isNum(p.v)?{p:p.p,v:p.v/rv.v}:null; }).filter(Boolean);
   m.omNow=om.length>=2?om[om.length-1].v:null; m.omPrev=om.length>=2?om[om.length-2].v:null;
   m.conf=confidence(f);
+  m.divYm=m.divY;
+  m.hist=ownHistory(f,m,r);
+  m.ins=f.ins||null; m.insBuy=m.ins?m.ins.buyVal:null;
+  m.histDisc=m.hist?m.hist.disc:null;
+  m.r40=isNum(m.revG)&&isNum(fcf)&&isNum(rev)&&rev>0?m.revG+fcf/rev:null;
+  m.runwayM=isNum(m.runway)?Math.min(m.runway,60):(isNum(fcf)&&fcf>=0?60:null);
   ["pe","fpe","pb","evEbitda","evSales"].forEach(key=>{ if(isNum(m[key])&&m[key]>1000) m[key]=null; });
   return m;
 }
@@ -1022,6 +1055,18 @@ function periodGrowth(f){ const rows=M.id==="AU"?(f.ep&&f.ep.ok?f.ep.rows:null):
   const prev=rows.find(x=>{ const d=(D(last.p)-D(x.p))/864e5; return d>=350&&d<=380; }); if(!prev) return null;
   const g=(a,b)=>isNum(a)&&isNum(b)&&b>0?a/b-1:null;   // growth from a loss isn't meaningful
   return {rev:g(last.rev,prev.rev),ni:g(last.ni,prev.ni),label:(M.id==="AU"?"half to ":"quarter to ")+perLab(last.p.slice(0,7))}; }
+// Today's P/E, price/sales and price/book against the same ratios at the company's past year ends
+function ownHistory(f,m,r){ const vh=f.vh; if(!vh) return null; const ind=industryOf(r,m), parts=[];
+  const cur={pe:m.loss?null:m.pe, ps:isNum(m.cap)&&isNum(m.rev)&&m.rev>0?m.cap/m.rev:null, pb:m.pb};
+  const skipPE=ind==="resources"||ind==="reit"||ind==="growth";
+  ["pe","ps","pb"].forEach(k=>{ if(k==="pe"&&skipPE) return; const h=(vh[k]||[]).map(x=>x[1]).filter(v=>isNum(v)&&v>0&&v<500);
+    if(h.length<3||!isNum(cur[k])||cur[k]<=0) return; const s=[...h].sort((a,b)=>a-b), med=s.length%2?s[s.length>>1]:(s[s.length/2-1]+s[s.length/2])/2;
+    parts.push({k,cur:cur[k],med,lo:s[0],hi:s[s.length-1],n:h.length,years:vh[k].length}); });
+  if(!parts.length) return null;
+  const disc=parts.reduce((a,p)=>a+(p.cur/p.med-1),0)/parts.length;
+  return {disc,parts}; }
+const RLAB={pe:"P/E",ps:"price to sales",pb:"price to book"};
+function histText(h){ return h.parts.map(p=>`${RLAB[p.k]} ${num(p.cur,1)} vs ${p.n}-year median ${num(p.med,1)} (range ${num(p.lo,1)}–${num(p.hi,1)})`).join("; "); }
 // How far to trust a company's figures: high, medium or low, with reasons
 function confidence(f){ const why=[], low=[];
   if(f.ep&&f.ep.disagree) low.push("Yahoo Finance and Eulerpool disagree on revenue");
@@ -1048,21 +1093,25 @@ function momText(m){ const r=isNum(m.revG)?m.revG:null, e=isNum(m.epsG)&&Math.ab
   return [r!=null?`revenue ${p(r)}`:"", e!=null?`earnings ${p(e)}`:""].filter(Boolean).join(", ")+(m.gSrc?` (${m.gSrc})`:""); }
 const MOM={1:"Improving",0:"Steady","-1":"Weakening"};
 function flagsFor(m,ps,r){
-  const red=[],green=[];
+  const red=[],green=[], ind=r?industryOf(r,m):"general", fin=ind==="bank"||ind==="insurer";
   if(m.loss) red.push("Loss-making over the last 12 months");
-  if(isNum(m.fcf)&&m.fcf<0) red.push("Burning cash: free cash flow is negative");
+  if(!fin&&isNum(m.fcf)&&m.fcf<0) red.push("Burning cash: free cash flow is negative");
   if(m.mom===-1) red.push(`Latest results weaker than a year earlier: ${momText(m)}`);
   if(isNum(m.dil)&&m.dil>0.10) red.push(`Share count up ${pct(m.dil*100,0).slice(1)} a year over ${m.dilYrs} year${m.dilYrs>1?"s":""}: existing holders are being diluted`);
-  if(isNum(m.runway)&&m.runway<12) red.push(`About ${Math.max(0,Math.round(m.runway))} months of cash left at the current burn rate: likely to need new money`);
-  if(isNum(m.cashBack)&&m.cashBack<0.5) red.push(`Profit not backed by cash: operating cash flow is only ${pct(m.cashBack*100,0).slice(1)} of profit`);
+  if(!fin&&isNum(m.runway)&&m.runway<12) red.push(`About ${Math.max(0,Math.round(m.runway))} months of cash left at the current burn rate: likely to need new money`);
+  if(!fin&&isNum(m.cashBack)&&m.cashBack<0.5) red.push(`Profit not backed by cash: operating cash flow is only ${pct(m.cashBack*100,0).slice(1)} of profit`);
   if(isNum(m.omNow)&&isNum(m.omPrev)&&m.omPrev-m.omNow>0.05) red.push(`Operating margin fell from ${pct(m.omPrev*100,0).slice(1)} to ${pct(m.omNow*100,0).slice(1)} in the last year`);
   if(isNum(m.revCagr)&&m.revCagr<0&&m.revYears>=2) red.push(`Revenue has shrunk over ${m.revYears} years`);
-  if(isNum(m.de)&&m.de>200) red.push(`Heavy debt: ${num(m.de/100,1)}× equity`);
-  if(isNum(m.ndEbitda)&&m.ndEbitda>4) red.push(`Net debt is ${num(m.ndEbitda,1)}× EBITDA`);
-  if(isNum(m.cr)&&m.cr<1) red.push("Current ratio under 1: short-term bills exceed short-term assets");
+  if(!fin&&isNum(m.de)&&m.de>(ind==="reit"?150:200)) red.push(`Heavy debt: ${num(m.de/100,1)}× equity`);
+  if(!fin&&isNum(m.ndEbitda)&&m.ndEbitda>(ind==="reit"?10:4)) red.push(`Net debt is ${num(m.ndEbitda,1)}× EBITDA`);
+  if(!fin&&ind!=="reit"&&isNum(m.cr)&&m.cr<1) red.push("Current ratio under 1: short-term bills exceed short-term assets");
   if(isNum(m.fscore)&&m.fmax>=6&&m.fscore<=3) red.push(`Weak Piotroski score (${m.fscore} of ${m.fmax})`);
   if(ps&&isNum(ps.v)&&ps.v>=70&&((isNum(m.revG)&&m.revG<0)||m.loss)) red.push("Looks cheap but the business is shrinking or losing money: possible value trap");
-  if(isNum(m.netCash)&&m.netCash>=0.01) green.push(`Net cash: ${pct(m.netCash*100,0).slice(1)} of market cap`);
+  if(m.ins&&(m.ins.buyers.length>=2||m.ins.buyVal>=100000)) green.push(`Insider buying: ${m.ins.buyers.length} insider${m.ins.buyers.length>1?"s":""} bought ${money(m.ins.buyVal)} on the market in the last 90 days`);
+  if(m.hist&&m.hist.disc<=-0.3&&!m.loss) green.push(`Cheaper than usual: ${histText(m.hist)}`);
+  if(m.hist&&m.hist.disc>=0.6) red.push(`Dearer than usual: ${histText(m.hist)}`);
+  if(ind==="growth"&&isNum(m.r40)&&m.r40>=0.4) green.push(`Rule of 40 met: growth plus cash-flow margin is ${pct(m.r40*100,0).slice(1)}`);
+  if(!fin&&isNum(m.netCash)&&m.netCash>=0.01) green.push(`Net cash: ${pct(m.netCash*100,0).slice(1)} of market cap`);
   if(isNum(m.fcfY)&&m.fcfY>=0.08) green.push(`Strong cash generation: ${pct(m.fcfY*100,1).slice(1)} free cash flow yield`);
   if(isNum(m.fscore)&&m.fmax>=6&&m.fscore>=7) green.push(`Strong Piotroski score (${m.fscore} of ${m.fmax})`);
   if(isNum(m.roe)&&m.roe>=0.2) green.push(`High return on equity (${pct(m.roe*100,0).slice(1)})`);
@@ -1104,14 +1153,15 @@ function scoreAll(){
   const sorted={}, med={};
   const arrFor=(pk,k)=>{ const ck=pk+"|"+k; if(!sorted[ck]){ const pool=pk==="__all"?items:groups[pk]; sorted[ck]=pool.map(x=>x.m[k]).filter(isNum).sort((a,b)=>a-b);
       (med[pk]=med[pk]||{})[k]=sorted[ck].length?sorted[ck][sorted[ck].length>>1]:null; } return sorted[ck]; };
-  items.forEach(it=>{ it.pk=poolKey(it);
-    Object.entries(METRICS).forEach(([k,d])=>{ const arr=arrFor(it.pk,k);
+  items.forEach(it=>{ it.pk=poolKey(it); it.ind=industryOf(it.r,it.m);
+    Object.entries(METRICS).forEach(([k,d])=>{ if(!usesMetric(it,k)) return; const arr=arrFor(it.pk,k);
       if(it.m.worst.has(k)){ it.pc[k]=0; return; } const v=it.m[k]; if(!isNum(v)||arr.length<5) return;
       const lo=lb(arr,v),hi=ub(arr,v); let p=(lo+(hi-lo)/2)/arr.length*100; it.pc[k]=d.dir<0?100-p:p; });
     it.ps={}; PILLARS.forEach(([p])=>{ const vals=Object.keys(METRICS).filter(k=>METRICS[k].p===p&&isNum(it.pc[k])).map(k=>it.pc[k]);
       it.ps[p]=vals.length>=(p==="v"?2:1)?vals.reduce((a,b)=>a+b,0)/vals.length:null; });
     it.fl=flagsFor(it.m,it.ps,it.r); });
   VC={key,items,med}; return VC; }
+function usesMetric(it,k){ const d=METRICS[k]; if(d.only&&!d.only.includes(it.ind)) return false; const I=IND[it.ind]; return !(I&&I.skip.includes(k)); }
 function composite(it){ const w=S.vf.w; let s=0,t=0,n=0,need=0;
   PILLARS.forEach(([p])=>{ if(w[p]>0){ need++; if(isNum(it.ps[p])){ s+=w[p]*it.ps[p]; t+=w[p]; n++; } } });
   return t>0&&n>=Math.min(need,3)?s/t:null; }
@@ -1126,6 +1176,8 @@ function passes(it){ const f=S.vf.f, m=it.m;
   if(f.profit&&m.loss!==false) return false;
   if(f.fcfPos&&!(isNum(m.fcf)&&m.fcf>0)) return false;
   if(f.improving&&m.mom!==1) return false;
+  if(f.belowHist&&!(isNum(m.histDisc)&&m.histDisc<0)) return false;
+  if(f.insBuy&&!(m.ins&&m.ins.buyVal>0)) return false;
   if(f.noRed&&it.fl.red.length) return false;
   if(f.hideLow!==false&&m.conf&&m.conf.lvl==="low") return false;
   return true; }
@@ -1237,11 +1289,13 @@ function renderMethod(){ const h=$("method"); if(h.childElementCount) return;
   const P=(t)=>el("p",{text:t}), H=(t)=>el("h4",{text:t});
   h.append(P("Every stock with fundamentals gets four scores from 0 to 100. Each measure is ranked against its sector (or the whole market, if you switch that), so a score of 80 means the stock beats 80% of its peers on that measure. A pillar's score is the average of its measures; the overall score weights the four pillars by your sliders."),
     H("Value"), P("P/E, EV/EBITDA, price to book, free cash flow yield and EV/sales, all using today's price. Loss-making companies score zero on P/E, and negative EBITDA scores zero on EV/EBITDA."),
+    H("Against its own history"), P("The value score also compares today's P/E, price to sales and price to book with the same ratios at each of the company's last few financial year ends, using the share price at the time. A stock can look cheap against its sector but still be dearer than it usually is, or the other way round."),
     H("Growth"), P("Revenue and earnings growth in the latest reported results against the same period a year earlier (a half-year for most ASX companies, a quarter for US companies), plus revenue growth per year over up to four years."),
     H("Quality"), P("Return on equity, return on assets, operating margin and gross margin."),
     H("Balance sheet"), P("Debt to equity, net debt to EBITDA, current ratio, net cash as a share of market cap, and the Piotroski F-score: nine pass/fail checks on profitability, debt, liquidity and efficiency from the last two annual reports."),
     H("Red flags"), P("Losses, negative free cash flow, falling revenue, heavy debt, a current ratio under 1, a weak F-score, or a cheap-looking stock whose business is shrinking (a classic value trap)."),
-    H("Keep in mind"), P("Banks and insurers don't fit debt and EBITDA measures well; compare them within their own sector. Figures come from Yahoo Finance and can lag a company's latest report or contain errors, and one-off gains or write-downs can distort P/E. Use the scores to decide what to research, not what to buy. This isn't financial advice.")); }
+    H("Industry models"), P("Some measures mislead for some industries, so they're left out of those companies' scores. "+Object.values(IND).map(x=>x.name+": "+x.note).join(" ")),
+    H("Keep in mind"), P("Banks and insurers are still best compared within their own sector. Figures come from Yahoo Finance and can lag a company's latest report or contain errors, and one-off gains or write-downs can distort P/E. Use the scores to decide what to research, not what to buy. This isn't financial advice.")); }
 
 function scorecard(body,r){
   const vc=scoreAll(), it=vc.items.find(x=>x.r===r); if(!it) return;
@@ -1250,9 +1304,11 @@ function scorecard(body,r){
   body.append(el("div",{class:"subh",text:"Discover scorecard"}));
   body.append(el("div",{class:"bigscore"},el("b",{text:isNum(it.score)?Math.round(it.score):"—"}),
     el("span",{class:"note",text:isNum(it.score)?`Overall score with your current weights; ranks ${rank} of ${all.length.toLocaleString()} in ${M.name}. Each measure is compared with ${it.pk==="__all"?"the whole market":it.pk+" stocks"}.`:"Not enough data for an overall score."})));
+  if(IND[it.ind]) body.append(el("p",{class:"note",style:"margin:4px 0 10px"},el("b",{text:`Scored as a ${IND[it.ind].name.toLowerCase()}. `}),IND[it.ind].note));
   const med=vc.med[it.pk]||{}, cr=el("div",{class:"cardrow"});
   PILLARS.forEach(([p,name])=>{ const tb=el("tbody");
-    Object.entries(METRICS).filter(([,d])=>d.p===p).forEach(([k,d])=>{ const v=it.m[k];
+    if(!Object.keys(METRICS).some(k=>METRICS[k].p===p&&usesMetric(it,k))){ cr.append(el("div",{class:"pill-card"},el("div",{class:"top"},el("b",{text:name}),el("span",{text:"—"})),el("p",{class:"note",text:`Not scored for a ${IND[it.ind].name.toLowerCase()}: the usual measures don't apply.`}))); return; }
+    Object.entries(METRICS).filter(([k,d])=>d.p===p&&usesMetric(it,k)).forEach(([k,d])=>{ const v=it.m[k];
       const shown=it.m.worst.has(k)?(k==="pe"?"Loss":"Negative"):(isNum(v)?d.fmt(v):"—");
       tb.append(el("tr",null,el("td",{text:d.label}),el("td",{text:shown}),el("td",{text:isNum(med[k])?d.fmt(med[k]):"—"}))); });
     const th=el("thead",null,el("tr",null,el("th",{text:""}),el("th",{text:"This stock"}),el("th",{text:"Peer median"})));
@@ -1526,6 +1582,19 @@ function halfPanel(f){ const ep=f.ep; if(!ep) return null;
   if(ep.behind) sec.append(el("p",{class:"note",text:"Eulerpool hasn't added this company's latest reported period yet."}));
   sec.append(el("p",{class:"note",text:`Half-years from Eulerpool, checked against full-year totals${ep.fetched?`; fetched ${dshort(ep.fetched)}`:""}.`}));
   return sec; }
+// Insider trades from SEC Form 4 (US)
+function insiderPanel(f){ const x=f.ins; if(M.id!=="US") return null;
+  const sec=el("section",{class:"panel"},el("h2",{text:"Insider trades, last 90 days"}));
+  if(!x){ sec.append(el("p",{class:"empty",text:"No open-market buying or selling by directors or officers on file for the last 90 days."})); return sec; }
+  sec.append(el("p",{class:"note",text:`Bought ${money(x.buyVal)}${x.buyers.length?` (${x.buyers.length} insider${x.buyers.length>1?"s":""})`:""}; sold ${money(x.sellVal)}${x.sellers?` (${x.sellers})`:""}. Open-market trades only; grants and option exercises are left out.`}));
+  const t=el("table",{class:"htable"}); t.append(el("thead",null,el("tr",null,...["Date","Who","Trade","Value"].map((h,i)=>el("th",{class:i>2?"num":"",text:h})))));
+  const tb=el("tbody"); (x.recent||[]).slice(0,8).forEach(r=>tb.append(el("tr",null,el("td",{text:dshort(r.d)}),
+    el("td",{title:r.role},r.who,el("small",{style:"display:block;color:var(--muted)",text:r.role})),
+    el("td",{class:r.t==="P"?"up":"down",text:r.t==="P"?"Bought":"Sold"}),el("td",{class:"num",text:money(r.val)}))));
+  t.append(tb); sec.append(el("div",{class:"tblwrap"},t));
+  if(x.days<60) sec.append(el("p",{class:"note",text:`Covers ${x.days} of the last 90 days' filings so far; older days are still being collected.`}));
+  sec.append(el("p",{class:"note",text:"From Form 4 filings with the SEC. Directors buying with their own money is usually a better signal than selling, which is often planned."}));
+  return sec; }
 // Quarterly results from SEC filings (US)
 function quarterPanel(f){ const q=f.q; if(!q||!q.rows||!q.rows.length) return null;
   const mo=v=>isNum(v)?money(v*1e6):"—", D=p=>new Date(p+"T00:00:00");
@@ -1694,6 +1763,7 @@ function renderCompany(code){
       el("div",{class:"dial-side"},b&&b.evaluated>=4?el("span",{class:"pill gold",text:`Buffett-style: ${b.passed} of ${b.evaluated} checks`}):null,
         mm&&mm.mom===1?el("span",{class:"pill greenp",title:momText(mm),text:"Latest results improving"}):mm&&mm.mom===-1?el("span",{class:"pill redp",title:momText(mm),text:"Latest results weakening"}):null,
         it.fl.red.length?el("span",{class:"pill redp",text:`${it.fl.red.length} red flag${it.fl.red.length>1?"s":""}`}):el("span",{class:"pill greenp",text:"No red flags"}),
+        IND[it.ind]?el("span",{class:"pill",title:IND[it.ind].note,text:`Scored as a ${IND[it.ind].name.toLowerCase()}`}):null,
         mm&&mm.conf&&mm.conf.lvl!=="high"?el("span",{class:"conf "+mm.conf.lvl,title:mm.conf.why.join("\n"),text:(mm.conf.lvl==="low"?"Doubtful data: ":"Check data: ")+mm.conf.why[0]}):null,
         isNum(it.score)?el("span",{class:"note",text:`Discover score ${Math.round(it.score)} with your current weights. ${whyLine(it)}`}):null))); }
   const grid=el("div",{class:"cgrid"}), L=el("div",{class:"ccol"}), R=el("div",{class:"ccol"}); grid.append(L,R); host.append(grid);
@@ -1731,13 +1801,16 @@ function renderCompany(code){
     if(lp){ kf.push(["Latest results",lp.text]); if(lp.lastFY&&lp.lastFY!==lp.text) kf.push(["Last full year",lp.lastFY]); }
     if(mm&&mm.mom!=null) kf.push(["Latest results vs a year earlier",momText(mm)||"—"]);
     if(f.fetched&&f.fetched!=="mock") kf.push(["Financials checked",dshort(f.fetched)]);
+    if(mm&&mm.hist) kf.push(["Against its own history",METRICS.histDisc.fmt(mm.hist.disc)+" its usual valuation"]);
     if(mm&&isNum(mm.dil)) kf.push([`Share count change a year (${mm.dilYrs} yr)`,pct(mm.dil*100,1)]);
-    if(mm&&isNum(mm.runway)) kf.push(["Cash runway at current burn",mm.runway>=60?"5+ years":`${Math.round(mm.runway)} months`]);
+    const indC=mm?industryOf(r,mm):"general";
+    if(mm&&isNum(mm.runway)&&indC!=="bank"&&indC!=="insurer") kf.push(["Cash runway at current burn",mm.runway>=60?"5+ years":`${Math.round(mm.runway)} months`]);
     if(mm&&isNum(mm.cashBack)) kf.push(["Operating cash flow vs profit",pct(mm.cashBack*100,0).replace("+","")]);
     const ex=fromEpoch(f.exDividendDate), er=fromEpoch(f.earningsTimestampStart), today=new Date(M.marketDate+"T00:00:00");
     if(ex&&ex>=today) kf.push(["Next ex-dividend",dayLabel(ex)]); if(er&&er>=today) kf.push(["Next results",dayLabel(er)]);
     R.append(el("section",{class:"panel"},el("h2",{text:"Key figures"}),el("div",{class:"kfig"},...kf.map(([k,v])=>el("div",null,el("div",{class:"k",text:k}),el("div",{class:"v",text:v}))))));
     const hp=M.id==="AU"?halfPanel(f):quarterPanel(f); if(hp) R.append(hp);
+    const ip=insiderPanel(f); if(ip) R.append(ip);
     const fxNote=isNum(f.fx)&&f.fx!==1&&f.fin_ccy?` (${f.fin_ccy})`:"";
     const fh=el("section",{class:"panel"},el("h2",{text:"Financial health"+fxNote}));
     [["Revenue",f.rev_y,"rev"],["Net income",f.ni_y,"ni"],["Free cash flow",f.fcf_y,null],["Total debt",f.debt_y,"debt"]].forEach(([t,s,k])=>{ const h=el("div"); fh.append(el("h3",{text:t}),h); const ex=k?latestBar(f,s,k):null; later.push(()=>h.replaceChildren(barChart(s,Math.max(220,h.clientWidth),t,ex))); });

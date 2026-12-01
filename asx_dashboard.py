@@ -1065,6 +1065,13 @@ def build_market(mkt: str, args, watch: set[str]) -> dict:
             log(f"  Eulerpool skipped: {e}")
     if fund and mkt == "US" and not args.no_fundamentals:
         try:
+            ins = sec_insiders(mdate, set(fund), float(os.environ.get("INS_MINUTES", "12")))
+            for c, v in ins.items():
+                if c in fund:
+                    fund[c]["ins"] = v
+        except Exception as e:  # noqa: BLE001
+            log(f"  insider trades skipped: {e}")
+        try:
             for c, v in gather_sec_quarters(list(fund), force, float(os.environ.get("SECQ_MINUTES", "30"))).items():
                 fund[c]["q"] = v
         except Exception as e:  # noqa: BLE001
@@ -1074,6 +1081,19 @@ def build_market(mkt: str, args, watch: set[str]) -> dict:
         save_results(mkt, rstate)
     if fund:
         apply_fx(fund, cfg["ccy"])
+        try:
+            ymap = dict(zip(m["code"], m["yahoo"]))
+            closes = monthly_closes(mkt, [ymap[c] for c in fund if c in ymap])
+            px = dict(zip(m["code"], m["price"])); caps = dict(zip(m["code"], m["mcap"]))
+            n = 0
+            for c, f in fund.items():
+                vh = valuation_history(f, closes.get(ymap.get(c)) or {}, px.get(c), caps.get(c))
+                if vh:
+                    f["vh"] = vh
+                    n += 1
+            log(f"  valuation history for {n} companies")
+        except Exception as e:  # noqa: BLE001
+            log(f"  valuation history skipped: {e}")
     idx = index_moves(cfg["indices"])
     m.to_csv(HIST / f"{mkt}_{day}.csv", index=False)
     src = ("Prices from Yahoo Finance (end of day, delayed). Company list and market cap from "
@@ -1092,6 +1112,74 @@ def build_market(mkt: str, args, watch: set[str]) -> dict:
         except Exception as e:  # noqa: BLE001
             log(f"  ASX announcements skipped: {e}")
     return payload
+
+
+# ------------------------------------------------ valuation against own history ---
+PX5_TTL_DAYS = 20
+
+
+def monthly_closes(mkt: str, tickers: list[str]) -> dict:
+    """5 years of month-end closes per ticker (split-adjusted), cached for a few weeks."""
+    import yfinance as yf
+
+    f = CACHE / f"px5y_{mkt}.json"
+    data = {}
+    if f.exists():
+        try:
+            data = json.loads(f.read_text())
+        except Exception:  # noqa: BLE001
+            data = {}
+    fresh = f.exists() and time.time() - f.stat().st_mtime < PX5_TTL_DAYS * 86400
+    need = [t for t in tickers if t not in data] if fresh else list(tickers)
+    if not need:
+        return data
+    log(f"  5-year monthly prices for {len(need)} companies")
+    for i in range(0, len(need), CHUNK):
+        batch = need[i:i + CHUNK]
+        try:
+            df = yf.download(batch, period="5y", interval="1mo", auto_adjust=False, group_by="ticker",
+                             threads=True, progress=False)
+        except Exception as e:  # noqa: BLE001
+            log(f"  monthly prices batch failed: {e}")
+            continue
+        if df is None or df.empty:
+            continue
+        for t in batch:
+            try:
+                c = (df[t]["Close"] if isinstance(df.columns, pd.MultiIndex) else df["Close"]).dropna()
+            except Exception:  # noqa: BLE001
+                continue
+            data[t] = {pd.Timestamp(d).strftime("%Y-%m"): round(float(v), 6) for d, v in c.items()}
+        time.sleep(1)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(data))
+    return data
+
+
+def valuation_history(f: dict, closes: dict, price: float, mcap: float) -> dict | None:
+    """P/E, price/sales and price/book at each financial year end, using the share price then.
+    Market cap then = market cap now x (price then / price now), corrected for share-count changes
+    unless the change looks like a split (which the adjusted prices already account for)."""
+    fx = f.get("fx")
+    ok = lambda x: isinstance(x, (int, float)) and math.isfinite(x) and x > 0
+    if not (closes and ok(price) and ok(mcap) and ok(fx)):
+        return None
+    sh = {x["p"]: x["v"] for x in f.get("shares_y") or [] if x.get("v")}
+    sh_now = list(sh.values())[-1] if sh else None
+    out = {"pe": [], "ps": [], "pb": []}
+    for key, ser in (("pe", "ni_y"), ("ps", "rev_y"), ("pb", "equity_y")):
+        for x in f.get(ser) or []:
+            p, v = x.get("p"), x.get("v")
+            px = closes.get(p)
+            if not (p and v and px) or v <= 0:
+                continue
+            ratio = 1.0
+            if sh_now and sh.get(p):
+                r_ = sh[p] / sh_now
+                ratio = r_ if 0.67 < r_ < 1.5 else 1.0
+            cap_then = mcap * (px / price) * ratio
+            out[key].append([p, round(cap_then / (v * fx), 3)])
+    return out if any(len(v) >= 3 for v in out.values()) else None
 
 
 # ------------------------------------------------ Eulerpool ASX half-years ---
@@ -1406,6 +1494,124 @@ def gather_sec_quarters(codes: list[str], force: dict, minutes: float) -> dict:
     return {c: d for c, d in have.items() if d.get("rows")}
 
 
+# ------------------------------------------------ US insider trades (SEC Form 4) ---
+INS_FILE = CACHE / "insider_US.json"
+INS_DAYS = 90
+
+
+def _x(node, path):
+    el = node.find(path) if node is not None else None
+    return (el.text or "").strip() if el is not None and el.text else ""
+
+
+def parse_form4(text: str) -> list[dict]:
+    """Open-market purchases (P) and sales (S) from a Form 4 submission."""
+    import xml.etree.ElementTree as ET
+
+    mt = re.search(r"<XML>(.*?)</XML>", text, re.S | re.I)
+    if not mt:
+        return []
+    try:
+        root = ET.fromstring(mt.group(1).strip().encode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return []
+    cik = _x(root, "issuer/issuerCik").lstrip("0")
+    owners = []
+    for o in root.findall("reportingOwner"):
+        rel = o.find("reportingOwnerRelationship")
+        role = _x(rel, "officerTitle") or ("Director" if _x(rel, "isDirector") in ("1", "true") else
+                                           "10% owner" if _x(rel, "isTenPercentOwner") in ("1", "true") else
+                                           "Officer" if _x(rel, "isOfficer") in ("1", "true") else "Other")
+        owners.append((_x(o, "reportingOwnerId/rptOwnerName"), role))
+    who, role = owners[0] if owners else ("", "")
+    out = []
+    for t in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
+        code = _x(t, "transactionCoding/transactionCode")
+        if code not in ("P", "S"):
+            continue
+        try:
+            sh = float(_x(t, "transactionAmounts/transactionShares/value") or 0)
+            px = float(_x(t, "transactionAmounts/transactionPricePerShare/value") or 0)
+        except ValueError:
+            continue
+        if sh <= 0:
+            continue
+        out.append({"cik": cik, "d": _x(t, "transactionDate/value")[:10], "who": who.title(), "role": role,
+                    "t": code, "sh": round(sh), "px": round(px, 4), "val": round(sh * px)})
+    return out
+
+
+def sec_insiders(market_date, codes: set[str], minutes: float) -> dict:
+    """Keep a rolling 90 days of insider buys and sells for our US companies; returns code -> summary."""
+    try:
+        st = json.loads(INS_FILE.read_text()) if INS_FILE.exists() else {}
+    except Exception:  # noqa: BLE001
+        st = {}
+    done, tx = set(st.get("days_done") or []), st.get("tx") or {}
+    tick = sec_ticker_map()
+    day0 = pd.Timestamp(market_date)
+    days = [day0 - pd.Timedelta(days=i) for i in range(INS_DAYS + 1)]
+    days = [d for d in days if d.weekday() < 5 and d.strftime("%Y-%m-%d") not in done]
+    t_end, files_done = time.time() + minutes * 60, 0
+    seen = {a for v in tx.values() for a in (x.get("acc") for x in v) if a}
+    for d in days:                                   # newest first; older days fill in over later runs
+        if time.time() > t_end:
+            break
+        url = f"https://www.sec.gov/Archives/edgar/daily-index/{d.year}/QTR{(d.month - 1) // 3 + 1}/form.{d:%Y%m%d}.idx"
+        try:
+            text = _sec_get(url).text
+        except Exception as e:  # noqa: BLE001
+            if "404" in str(e):
+                done.add(d.strftime("%Y-%m-%d"))     # holiday: no index
+            continue
+        files = {}
+        for line in text.splitlines():
+            if (line.split() or [""])[0] != "4":
+                continue
+            mt = re.search(r"\s(\d{4,10})\s+(\d{8}|\d{4}-\d{2}-\d{2})\s+(edgar/\S+)\s*$", line)
+            if mt and tick.get(int(mt.group(1))) in codes:
+                files[mt.group(3)] = tick[int(mt.group(1))]
+        complete = True
+        for fn, code in files.items():
+            acc = fn.rsplit("/", 1)[-1].replace(".txt", "")
+            if acc in seen:
+                continue
+            if time.time() > t_end:
+                complete = False
+                break
+            try:
+                for x in parse_form4(_sec_get(f"https://www.sec.gov/Archives/{fn}").text):
+                    c = tick.get(int(x.pop("cik") or 0))
+                    if c != code:                    # only the issuer's own filing counts
+                        continue
+                    x["acc"] = acc
+                    tx.setdefault(code, []).append(x)
+                seen.add(acc)
+                files_done += 1
+            except Exception as e:  # noqa: BLE001
+                complete = False
+                if "404" not in str(e):
+                    log(f"  Form 4 {acc}: {e}")
+        if complete:
+            done.add(d.strftime("%Y-%m-%d"))
+    cut = (day0 - pd.Timedelta(days=INS_DAYS)).strftime("%Y-%m-%d")
+    tx = {c: [x for x in v if x.get("d", "") >= cut] for c, v in tx.items()}
+    tx = {c: v for c, v in tx.items() if v}
+    st = {"days_done": sorted(x for x in done if x >= cut), "tx": tx}
+    CACHE.mkdir(parents=True, exist_ok=True)
+    INS_FILE.write_text(json.dumps(st))
+    covered = len([x for x in st["days_done"]])
+    log(f"  insider trades: {files_done} filings read this run, {covered} of {len([1 for i in range(INS_DAYS + 1) if (day0 - pd.Timedelta(days=i)).weekday() < 5])} days covered, "
+        f"{len(tx)} companies with trades")
+    out = {}
+    for c, v in tx.items():
+        buys, sells = [x for x in v if x["t"] == "P"], [x for x in v if x["t"] == "S"]
+        out[c] = {"days": covered, "buyVal": sum(x["val"] for x in buys), "sellVal": sum(x["val"] for x in sells),
+                  "buyers": sorted({x["who"] for x in buys}), "sellers": len({x["who"] for x in sells}),
+                  "recent": sorted(v, key=lambda x: x["d"], reverse=True)[:10]}
+    return out
+
+
 # ------------------------------------------------ results-triggered refresh ---
 RESULTS_KEEP_DAYS = 21      # how long a results event stays listed
 RESULTS_RETRY_DAYS = 14     # keep re-checking a pending company for this long
@@ -1716,6 +1922,17 @@ def mock_market(mkt: str, n: int, seed: int) -> dict:
             e["updatedOn"] = today
         ev.append(e)
     payload["results"] = ev
+    if mkt == "US":
+        for i, (c, f) in enumerate(list(fund.items())[:25]):
+            buys = [{"d": "2026-11-0" + str(1 + j), "who": f"Director {j + 1}", "role": "Director", "t": "P", "sh": 5000, "px": 20.0, "val": 100000} for j in range(i % 3)]
+            sells = [{"d": "2026-10-20", "who": "Chief Financial Officer", "role": "CFO", "t": "S", "sh": 20000, "px": 22.0, "val": 440000}] if i % 2 else []
+            f["ins"] = {"days": 64, "buyVal": sum(x["val"] for x in buys), "sellVal": sum(x["val"] for x in sells),
+                        "buyers": sorted({x["who"] for x in buys}), "sellers": len(sells), "recent": buys + sells}
+    for i, (c, f) in enumerate(list(fund.items())[:200]):   # valuation history
+        r = rng.uniform(0.6, 1.6)
+        f["vh"] = {"pe": [[f"{y}-06", round(rng.uniform(8, 25) * r, 2)] for y in range(2021, 2026)],
+                   "ps": [[f"{y}-06", round(rng.uniform(0.8, 4) * r, 2)] for y in range(2021, 2026)],
+                   "pb": [[f"{y}-06", round(rng.uniform(0.8, 3) * r, 2)] for y in range(2021, 2026)]}
     if mkt == "US":   # SEC quarters
         for i, c in enumerate(list(fund)[:40]):
             f = fund[c]; ry = f.get("rev_y") or []
