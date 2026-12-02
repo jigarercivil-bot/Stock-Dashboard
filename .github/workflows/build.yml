@@ -88,7 +88,7 @@ jobs:
           FUND_MINUTES: ${{ inputs.fund_minutes || '40' }}
         # Gentle mode: one company at a time, pauses between, backs off when Yahoo pushes back,
         # and spends at most 40 minutes per market on company financials.
-        run: python asx_dashboard.py --markets "$MARKETS" $FULL --scheduled --fund-minutes "$FUND_MINUTES" --fund-delay 2 $AUTO
+        run: python asx_dashboard.py --markets "$MARKETS" $FULL --scheduled --fund-minutes "$FUND_MINUTES" --fund-delay 2 $AUTO --split-data
 
       - name: Save data for the next run
         if: always() && steps.gate.outputs.skip != 'true'
@@ -102,6 +102,7 @@ jobs:
         run: |
           mkdir -p site/history
           cp output/asx_dashboard_latest.html site/index.html
+          mkdir -p site/data && cp output/data/*.json site/data/
           cp output/history/*.csv site/history/ 2>/dev/null || true
           echo "Built $(date -u '+%Y-%m-%d %H:%M UTC')" > site/built.txt
 

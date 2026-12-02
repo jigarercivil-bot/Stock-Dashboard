@@ -183,6 +183,8 @@ dialog::backdrop{background:rgba(5,9,18,.62);backdrop-filter:blur(3px)}
 .viewcount{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:9px 13px;font-size:13px;font-weight:600;color:var(--text-2)}
 .viewcount[hidden]{display:none!important}
 .momtag{font-weight:700;font-size:12.5px;white-space:nowrap}
+.loadmsg{margin:18px 0;padding:14px 18px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text-2);font-weight:600}
+.loadmsg[hidden]{display:none}
 .newtag{display:inline-block;font-size:11px;font-weight:800;color:var(--brass-ink);background:var(--brass);border-radius:6px;padding:1px 6px;margin-right:6px;vertical-align:1px}
 .conf{display:inline-block;font-size:11px;font-weight:700;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:1px;cursor:help}
 .conf.medium{background:var(--brass-soft);color:var(--brass)} .conf.low{background:var(--down-soft);color:var(--down)}
@@ -642,6 +644,19 @@ const isNum=x=>typeof x==="number"&&isFinite(x);
 // ---------- market data ----------
 const ALL_MARKETS=[{id:"AU",flag:"AU",label:"Australia",sub:"ASX"},{id:"US",flag:"US",label:"United States",sub:"NYSE · Nasdaq"},{id:"IN",flag:"IN",label:"India",sub:"Not added yet"}];
 let M, rows, byCode, CAP_ORDER, SECTORS, CUR;
+// On the website each market's data is a separate file, fetched when first needed
+const _loading={};
+function fetchJSON(url){ return fetch(url,{cache:"force-cache"}).then(r=>{ if(!r.ok) throw new Error(r.status+" "+url); return r.json(); }); }
+function ensureMarket(id){ const mk=D.markets.find(m=>m.id===id); if(!mk||mk.loaded) return Promise.resolve();
+  return _loading[id]||(_loading[id]=fetchJSON(mk.src.main).then(d=>{ Object.assign(mk,d); mk.loaded=true; }).finally(()=>{ delete _loading[id]; })); }
+function ensurePart(part){ const mk=M, key=id=>mk.id+part; if(!mk.src||mk["_"+part]) return Promise.resolve(false);
+  return _loading[key()]||(_loading[key()]=fetchJSON(mk.src[part]).then(d=>{ mk["_"+part]=true;
+    if(part==="hist") mk.hist=d;
+    else Object.entries(d).forEach(([c,x])=>{ const f=mk.fund[c]; if(!f) return; if(x.summary) f.summary=x.summary; if(x.insRecent&&f.ins) f.ins.recent=x.insRecent; });
+    return true; }).finally(()=>{ delete _loading[key()]; })); }
+function fsList(f){ const fs=f.fs||[]; return fs.length&&!Array.isArray(fs[0])?fs.map((v,i)=>[(M.fsLabels||[])[i]||"",v]):fs; }
+function showLoading(msg){ const m=document.querySelector("main")||document.body; let o=$("loadmsg");
+  if(!o){ o=el("div",{id:"loadmsg",class:"loadmsg"}); m.prepend(o); } o.textContent=msg; o.hidden=!msg; }
 function loadMarket(id){
   M = D.markets.find(m=>m.id===id) || D.markets[0];
   rows = M.rows.map(r=>{ const o={}; M.cols.forEach((c,i)=>o[c]=r[i]); return o; });
@@ -869,7 +884,7 @@ function renderAll(list){
   p.append(`${L.length.toLocaleString()} stocks, page ${S.page+1} of ${pages}`,prev,next); }
 
 // ---------- company ----------
-function parseHist(code){ const s=M.hist.s[code]; if(!s) return []; const start=s[0], dates=M.hist.dates;
+function parseHist(code){ if(!M.hist||!M.hist.s) return []; const s=M.hist.s[code]; if(!s) return []; const start=s[0], dates=M.hist.dates;
   return s.slice(1).map((c,i)=>{ const d=dates[start+i]; return {d:new Date(2000+ +d.slice(0,2),+d.slice(2,4)-1,+d.slice(4,6)),c}; }).filter(p=>isNum(p.c)); }
 function lineChart(host,pts,w){
   host.replaceChildren(); if(pts.length<2){ host.append(el("div",{class:"empty",text:"No price chart for this stock. Charts are kept for stocks that trade regularly."})); return; }
@@ -1318,7 +1333,7 @@ function scorecard(body,r){
   const fl=el("ul",{class:"flaglist"}); it.fl.red.forEach(x=>fl.append(el("li",{class:"r",text:x}))); it.fl.green.forEach(x=>fl.append(el("li",{class:"g",text:x})));
   if(!fl.childElementCount) fl.append(el("li",{class:"note",text:"No standout red or green flags."}));
   two.append(el("div",{class:"panel"},el("h3",{text:"Red and green flags"}),fl));
-  const ck=el("ul",{class:"checklist"}); (it.m.f.fs||[]).forEach(([lab,v])=>ck.append(el("li",null,el("span",{class:v===1?"ok":v===0?"no":"na",text:v===1?"✓":v===0?"✗":"–"}),lab)));
+  const ck=el("ul",{class:"checklist"}); fsList(it.m.f).forEach(([lab,v])=>ck.append(el("li",null,el("span",{class:v===1?"ok":v===0?"no":"na",text:v===1?"✓":v===0?"✗":"–"}),lab)));
   two.append(el("div",{class:"panel"},el("h3",{text:isNum(it.m.fscore)?`Piotroski F-score: ${it.m.fscore} of ${it.m.fmax} checks passed`:"Piotroski F-score"}),ck.childElementCount?ck:el("div",{class:"empty",text:"Not enough annual data."})));
   body.append(two);
   const ex=[]; if(isNum(it.m.fpe)) ex.push(`Forward P/E ${num(it.m.fpe,1)}`); if(isNum(it.m.peg)) ex.push(`PEG ${num(it.m.peg,2)}`); if(isNum(it.m.divY)) ex.push(`Dividend yield ${pct(it.m.divY*100,1).replace("+","")}`);
@@ -1370,7 +1385,7 @@ function buffett(r){
     res.growth=rg>0&&eg>0; val.growth=`Revenue ${pct(rg*100,0)} and equity ${pct(eg*100,0)} over ${rev.length-1} years`; }
   if(sh.length>=2&&sh[0].v>0){ const c=sh[sh.length-1].v/sh[0].v-1; res.shares=c<=0.02;
     val.shares=c<=-0.005?`Share count down ${pc1(-c)} (buybacks)`:c<=0.02?"Share count steady":`Share count up ${pc1(c)} (dilution)`; }
-  else { const t=(f.fs||[]).find(x=>/new shares/i.test(x[0])); if(t&&t[1]!=null){ res.shares=t[1]===1; val.shares=t[1]===1?"No new shares issued last year":"New shares issued last year"; } }
+  else { const t=fsList(f).find(x=>/new shares/i.test(x[0])); if(t&&t[1]!=null){ res.shares=t[1]===1; val.shares=t[1]===1?"No new shares issued last year":"New shares issued last year"; } }
   // estimated value: 10 years of owner earnings (average free cash flow of the last 3 years) growing at
   // the multi-year revenue growth rate (0–10%), then 3% a year, discounted at 10%; plus net cash.
   let iv=null, mos=null; const oeF=fcf.length?avg(fcf.slice(-3).map(p=>p.v)):(isNum(f.freeCashflow)?f.freeCashflow:null);
@@ -1490,6 +1505,9 @@ function go(view,code){ const h=`#/${M.id}/${view}`+(code?`/${encodeURIComponent
 function openCompany(code){ hideTip(); go("company",code); }
 function applyHash(){ const p=location.hash.replace(/^#\/?/,"").split("/").filter(Boolean);
   let mk=p[0], view=p[1], code=p[2]?decodeURIComponent(p[2]):null;
+  const tgt=D.markets.find(m=>m.id===mk);
+  if(tgt&&!tgt.loaded){ showLoading(`Loading ${tgt.name} data…`); ensureMarket(mk).then(()=>{ showLoading(""); applyHash(); })
+      .catch(()=>showLoading(`Couldn't load the ${tgt.name} data. Check your connection and refresh the page.`)); return; }
   if(mk&&D.markets.some(m=>m.id===mk)&&mk!==M.id){ const keep={view:S.view,vf:S.vf,bf:S.bf,secMetric:S.secMetric,mapSize:S.mapSize}; loadMarket(mk); S=DEFAULT(); Object.assign(S,keep); VC=null; BC=null; }
   if(!VIEWS[view]) view="brief"; if(view==="company"&&!(code&&byCode.get(code))) view="brief";
   S.view=view; S.company=view==="company"?code:null; const keepSec=S.pendingSec; render(); if(!keepSec) scrollTo({top:0}); }
@@ -1768,6 +1786,8 @@ function renderCompany(code){
         isNum(it.score)?el("span",{class:"note",text:`Discover score ${Math.round(it.score)} with your current weights. ${whyLine(it)}`}):null))); }
   const grid=el("div",{class:"cgrid"}), L=el("div",{class:"ccol"}), R=el("div",{class:"ccol"}); grid.append(L,R); host.append(grid);
   // price chart
+  if(!M.hist&&M.src){ ensurePart("hist").then(ok=>{ if(ok&&S.view==="company"&&S.company===code) render(); }).catch(()=>{}); }
+  if(M.src&&!M._detail){ ensurePart("detail").then(ok=>{ if(ok&&S.view==="company"&&S.company===code) render(); }).catch(()=>{}); }
   const pts=parseHist(code), seg=el("div",{class:"seg"}), chartHost=el("div"); const ranges=[["1M",22],["3M",64],["6M",127],["1Y",9999]]; let cur="1Y";
   const draw=()=>{ const n=ranges.find(x=>x[0]===cur)[1]; lineChart(chartHost,pts.slice(-n-1),Math.max(280,chartHost.clientWidth)); };
   ranges.forEach(([lab])=>{ const bt=el("button",{"aria-pressed":String(lab===cur),text:lab}); bt.onclick=()=>{ cur=lab; [...seg.children].forEach(c=>c.setAttribute("aria-pressed",String(c.textContent===cur))); draw(); }; seg.append(bt); });
@@ -2020,7 +2040,11 @@ $("syncbtn").addEventListener("click",e=>{ e.stopPropagation(); const p=$("syncp
 document.addEventListener("click",e=>{ if(!$("syncpop").hidden&&!e.target.closest(".syncwrap")){ $("syncpop").hidden=true; $("syncbtn").setAttribute("aria-expanded","false"); } });
 document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!$("syncpop").hidden){ $("syncpop").hidden=true; $("syncbtn").setAttribute("aria-expanded","false"); $("syncbtn").focus(); } });
 renderSync();
-loadMarket(D.markets.some(m=>m.id==="AU")?"AU":D.markets[0].id); S=DEFAULT(); quickSearch(); applyHash();
+{ const first=(location.hash.match(/^#\/?([A-Z]{2})\//)||[])[1], start=D.markets.some(m=>m.id===first)?first:(D.markets.some(m=>m.id==="AU")?"AU":D.markets[0].id);
+  showLoading("Loading market data…");
+  ensureMarket(start).then(()=>{ showLoading(""); loadMarket(start); S=DEFAULT(); quickSearch(); applyHash();
+ })
+    .catch(()=>showLoading("Couldn't load the market data. Check your connection and refresh the page.")); }
 })();
 </script>
 </body>

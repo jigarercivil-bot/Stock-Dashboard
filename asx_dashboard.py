@@ -2033,7 +2033,57 @@ def load_market(mkt: str):
 GOATCOUNTER_SITE = "jigarkumar"
 
 
-def build_html(markets: list[dict], scheduled: bool = False) -> str:
+META_KEYS = ("id", "name", "currency", "ccy", "stats", "builtUtc", "marketDate", "results")
+
+
+def _dump(obj) -> str:
+    return json.dumps(obj, separators=(",", ":"), allow_nan=False)
+
+
+def split_market(p: dict, out_dir: Path, stamp: str) -> dict:
+    """Write a market's data as separate files the page fetches when needed, and return the small
+    part that stays in the page: the main data (opened first), the price history (charts) and
+    per-company detail (descriptions, insider trade lists)."""
+    p = json.loads(_dump(p))                      # deep copy
+    mk = p["id"]
+    hist = p.pop("hist", None)
+    detail = {}
+    labels = None
+    for c, f in (p.get("fund") or {}).items():
+        d = {}
+        if f.get("summary"):
+            d["summary"] = f.pop("summary")
+        ins = f.get("ins")
+        if ins and ins.get("recent"):
+            d["insRecent"] = ins.pop("recent")
+        fs = f.get("fs")
+        if isinstance(fs, list) and fs and isinstance(fs[0], list):   # labels once, values per company
+            labels = labels or [x[0] for x in fs]
+            if [x[0] for x in fs] == labels:
+                f["fs"] = [x[1] for x in fs]
+        if d:
+            detail[c] = d
+    if labels:
+        p["fsLabels"] = labels
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / f"{mk}.json").write_text(_dump(p), encoding="utf-8")
+    (out_dir / f"{mk}_hist.json").write_text(_dump(hist or {}), encoding="utf-8")
+    (out_dir / f"{mk}_detail.json").write_text(_dump(detail), encoding="utf-8")
+    meta = {k: p[k] for k in META_KEYS if k in p}
+    meta["src"] = {"main": f"data/{mk}.json?v={stamp}", "hist": f"data/{mk}_hist.json?v={stamp}",
+                   "detail": f"data/{mk}_detail.json?v={stamp}"}
+    sizes = {k: (out_dir / f"{mk}{s}.json").stat().st_size / 1e6 for k, s in (("main", ""), ("hist", "_hist"), ("detail", "_detail"))}
+    log(f"  {mk} data files: main {sizes['main']:.1f} MB, history {sizes['hist']:.1f} MB, detail {sizes['detail']:.1f} MB")
+    return meta
+
+
+def build_html(markets: list[dict], scheduled: bool = False, split_dir: Path | None = None) -> str:
+    if split_dir is not None:
+        stamp = re.sub(r"\D", "", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        markets = [split_market(m, split_dir, stamp) for m in markets]
+    else:
+        for m in markets:
+            m["loaded"] = True
     payload = {"generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
                "generatedUtc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "scheduled": scheduled, "markets": markets,
@@ -2059,6 +2109,8 @@ def main():
     ap.add_argument("--fund-delay", type=float, default=1.5, help="gentle mode: seconds between companies")
     ap.add_argument("--skip-if-built-within", type=float, default=0, metavar="HOURS",
                     help="skip a market whose last build is newer than this (backup schedules)")
+    ap.add_argument("--split-data", action="store_true",
+                    help="write market data to output/data/*.json for the page to fetch (for the website)")
     ap.add_argument("--auto", action="store_true",
                     help="update only the markets whose latest close hasn't been collected yet (scheduled runs)")
     args = ap.parse_args()
@@ -2105,10 +2157,10 @@ def main():
         if not markets:
             sys.exit("No market could be built. Check your internet connection and try again in a few minutes.")
 
-    html = build_html(markets, scheduled=args.scheduled)
+    html = build_html(markets, scheduled=args.scheduled, split_dir=(OUT / "data") if args.split_data else None)
     latest = OUT / "asx_dashboard_latest.html"
     latest.write_text(html, encoding="utf-8")
-    if not args.mock:
+    if not args.mock and not args.split_data:
         day = max(mk["marketDate"] for mk in markets)
         (OUT / f"asx_dashboard_{day}.html").write_text(html, encoding="utf-8")
     log(f"Done in {time.time() - t0:.0f}s -> {latest}  ({len(html) / 1e6:.1f} MB)")
