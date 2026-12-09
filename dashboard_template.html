@@ -1039,10 +1039,11 @@ function fm(r){
   const debt=X(isNum(f.totalDebt)?f.totalDebt:lastV(f.debt_y)), cash=X(isNum(f.totalCash)?f.totalCash:lastV(f.cash_y));
   const ebitda=X(f.ebitda), rev=X(isNum(f.totalRevenue)?f.totalRevenue:lastV(f.rev_y));
   // Yahoo's 12-month ("levered") free cash flow is sometimes far off the reported cash-flow statement
-  // (e.g. NFLX: $25.5B against $9.5B reported). If it is more than double the last reported year while
-  // revenue hasn't grown anywhere near as much, use the reported year instead.
+  // (e.g. NFLX: $25.5B against $9.5B reported; AQZ and HAS: positive when every reported year was negative).
+  // Use the reported year instead when the 12-month figure is positive but the reported year was negative,
+  // or more than double it while revenue hasn't grown anywhere near as much.
   let fcfRaw=isNum(f.freeCashflow)?f.freeCashflow:lastV(f.fcf_y); const fcfA=lastV(f.fcf_y), revA=lastV(f.rev_y);
-  if(isNum(f.freeCashflow)&&isNum(fcfA)&&fcfA>0&&f.freeCashflow>2*fcfA&&!(isNum(f.totalRevenue)&&isNum(revA)&&revA>0&&f.totalRevenue>1.5*revA)){
+  if(isNum(f.freeCashflow)&&isNum(fcfA)&&f.freeCashflow>0&&(fcfA<=0||(f.freeCashflow>2*fcfA&&!(isNum(f.totalRevenue)&&isNum(revA)&&revA>0&&f.totalRevenue>1.5*revA)))){
     fcfRaw=fcfA; notes.push("Yahoo's 12-month free cash flow is out of line with the reported year, so the reported year is used"); }
   const fcf=X(fcfRaw);
   const ev=isNum(cap)?cap+(isNum(debt)?debt:0)-(isNum(cash)?cash:0):null;
