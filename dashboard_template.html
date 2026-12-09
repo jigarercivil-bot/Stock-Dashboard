@@ -1038,13 +1038,15 @@ function fm(r){
   if(isNum(feps)&&feps>0&&((isNum(eps)&&eps>0&&feps/eps>5)||P/feps<1.5)){ feps=null; notes.push("Forward earnings estimate looks wrong (likely a currency mix-up), so forward P/E is left out"); }
   const debt=X(isNum(f.totalDebt)?f.totalDebt:lastV(f.debt_y)), cash=X(isNum(f.totalCash)?f.totalCash:lastV(f.cash_y));
   const ebitda=X(f.ebitda), rev=X(isNum(f.totalRevenue)?f.totalRevenue:lastV(f.rev_y));
-  // Yahoo's 12-month ("levered") free cash flow is sometimes far off the reported cash-flow statement
-  // (e.g. NFLX: $25.5B against $9.5B reported; AQZ and HAS: positive when every reported year was negative).
-  // Use the reported year instead when the 12-month figure is positive but the reported year was negative,
-  // or more than double it while revenue hasn't grown anywhere near as much.
+  // Yahoo's 12-month ("levered") free cash flow is its own estimate and is sometimes far off the cash-flow
+  // statement (e.g. NFLX: $25.5B against $9.5B reported; AQZ: +A$269M when operating cash flow was A$18M).
+  // Free cash flow can't exceed operating cash flow, so when it does (or it is more than double the last
+  // reported year while revenue hasn't grown anywhere near as much) use the last reported year instead.
   let fcfRaw=isNum(f.freeCashflow)?f.freeCashflow:lastV(f.fcf_y); const fcfA=lastV(f.fcf_y), revA=lastV(f.rev_y);
-  if(isNum(f.freeCashflow)&&isNum(fcfA)&&f.freeCashflow>0&&(fcfA<=0||(f.freeCashflow>2*fcfA&&!(isNum(f.totalRevenue)&&isNum(revA)&&revA>0&&f.totalRevenue>1.5*revA)))){
-    fcfRaw=fcfA; notes.push("Yahoo's 12-month free cash flow is out of line with the reported year, so the reported year is used"); }
+  const fcfBad=isNum(f.freeCashflow)&&((isNum(f.operatingCashflow)&&f.freeCashflow>Math.max(0,f.operatingCashflow)*1.02+1)
+    ||(isNum(fcfA)&&fcfA>0&&f.freeCashflow>2*fcfA&&!(isNum(f.totalRevenue)&&isNum(revA)&&revA>0&&f.totalRevenue>1.5*revA)));
+  if(fcfBad){
+    fcfRaw=isNum(fcfA)?fcfA:null; notes.push(isNum(fcfA)?"Yahoo's 12-month free cash flow doesn't fit the cash-flow statement, so the last reported year is used":"Yahoo's 12-month free cash flow doesn't fit the cash-flow statement, so it is left out"); }
   const fcf=X(fcfRaw);
   const ev=isNum(cap)?cap+(isNum(debt)?debt:0)-(isNum(cash)?cash:0):null;
   const fk=finKind(r);
