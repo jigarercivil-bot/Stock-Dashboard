@@ -967,8 +967,15 @@ const IND={
 // (e.g. QFIN, SYF) and brokers (e.g. IBKR) are caught: their cash flow mixes in loans, client money or
 // insurance float, so free cash flow and debt measures don't mean what they do for other companies.
 const FIN_LEND=/^(Banks\b|Credit Services|Mortgage Finance|Capital Markets|Financial Conglomerates)/i, FIN_INS=/^Insurance\b(?!\s*Brokers)/i;
-function finKind(r){ const yi=((M.fund[r.code]||{}).industry)||"";
-  if(FIN_LEND.test(yi)) return "bank"; if(FIN_INS.test(yi)) return "insurer";
+function finKind(r){ const f=M.fund[r.code]||{}, yi=f.industry||"";
+  if(FIN_LEND.test(yi)){
+    // "Credit Services" and "Capital Markets" also hold payment networks (V, MA) and advisers (EVR, PJT), whose
+    // free cash flow is real. Keep them as normal companies when 3 years of free cash flow track profit.
+    if(/^(Credit Services|Capital Markets)/i.test(yi)){ const nim={}; (f.ni_y||[]).forEach(p=>{ if(isNum(p.v)) nim[p.p]=p.v; });
+      const both=(f.fcf_y||[]).filter(p=>isNum(p.v)&&isNum(nim[p.p])).slice(-3), sN=both.reduce((a,p)=>a+nim[p.p],0), sF=both.reduce((a,p)=>a+p.v,0);
+      if(both.length>=3&&sN>0&&sF/sN>=0.6&&sF/sN<=1.5) return null; }
+    return "bank"; }
+  if(FIN_INS.test(yi)) return "insurer";
   for(const k of ["bank","insurer"]) if((IND_GROUPS[k][M.id]||[]).includes(r.group)) return k;
   return null; }
 function industryOf(r,m){ const fk=finKind(r); if(fk) return fk;
@@ -1422,11 +1429,12 @@ function buffett(r){
   else { const t=fsList(f).find(x=>/new shares/i.test(x[0])); if(t&&t[1]!=null){ res.shares=t[1]===1; val.shares=t[1]===1?"No new shares issued last year":"New shares issued last year"; } }
   // estimated value: 10 years of owner earnings (average free cash flow of the last 3 years) growing at
   // the multi-year revenue growth rate (0–10%), then 3% a year, discounted at 10%; plus net cash.
-  // Lenders, brokers and insurers: owner earnings = average profit of the last 3 years (their free cash flow
+  // Lenders, brokers and insurers: owner earnings = profit (the lower of the 3-year average and the last 12 months) (their free cash flow
   // isn't owner earnings), no net-cash add-on (their cash belongs to depositors, clients or policyholders),
   // and the yield test is on earnings (7%+, i.e. P/E about 14 or less).
   // If Yahoo's 12-month figure was rejected in fm(), the reported years are used here anyway.
-  let iv=null, mos=null; const oeF=fk?(ni.length?avg(ni.slice(-3).map(p=>p.v)):null)
+  let iv=null, mos=null; const niAvg=ni.length?avg(ni.slice(-3).map(p=>p.v)):null, niTtm=isNum(f.netIncomeToCommon)?f.netIncomeToCommon:null;
+  const oeF=fk?(isNum(niAvg)&&isNum(niTtm)?Math.min(niAvg,niTtm):isNum(niAvg)?niAvg:niTtm)   // the lower of the 3-year average and the last 12 months
     :(fcf.length?avg(fcf.slice(-3).map(p=>p.v)):(isNum(f.freeCashflow)?f.freeCashflow:null));
   if(isNum(oeF)&&k!=null&&isNum(m.cap)&&m.cap>0){ const oe=oeF*k;
     if(oe>0){ const g=Math.max(0,Math.min(0.10,isNum(m.revCagr)?m.revCagr:0)); let pv=0, c=oe;
@@ -1434,7 +1442,7 @@ function buffett(r){
       pv+=c*1.03/(0.10-0.03)/Math.pow(1.10,10);
       const netCash=fk?0:(isNum(m.cash)?m.cash:0)-(isNum(m.debt)?m.debt:0); iv=pv+netCash; mos=iv/m.cap-1;
       if(fk){ const ey=oe/m.cap; res.price=ey>=0.07&&mos>=0;
-        val.price=`Earnings yield ${pc1(ey)} (3-year average profit; free cash flow doesn't apply); estimated value ${money(iv)} vs market cap ${money(m.cap)}`; }
+        val.price=`Earnings yield ${pc1(ey)} (lower of 3-year average and latest 12 months' profit; free cash flow doesn't apply); estimated value ${money(iv)} vs market cap ${money(m.cap)}`; }
       else { res.price=isNum(m.fcfY)&&m.fcfY>=0.05&&mos>=0;
         val.price=`Free cash flow yield ${isNum(m.fcfY)?pc1(m.fcfY):"—"}; estimated value ${money(iv)} vs market cap ${money(m.cap)}`; } }
     else { res.price=false; val.price=fk?"No average profit to value the business on":"No positive free cash flow to value the business on"; } }
