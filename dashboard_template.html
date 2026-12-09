@@ -963,7 +963,22 @@ const IND={
   growth:{name:"Loss-making growth company",skip:["pe","evEbitda","fcfY","roe","roa","om","ndEbitda","fsN","divYm"],
     note:"Not yet profitable, so valued on EV/sales; quality on gross margin and the Rule of 40 (revenue growth plus cash-flow margin); balance sheet on cash runway and net cash."},
 };
-function industryOf(r,m){ for(const k of ["bank","insurer","reit","resources"]) if((IND_GROUPS[k][M.id]||[]).includes(r.group)) return k;
+// Lenders, brokers and insurers by Yahoo's industry as well as the exchange's group, so consumer lenders
+// (e.g. QFIN, SYF) and brokers (e.g. IBKR) are caught: their cash flow mixes in loans, client money or
+// insurance float, so free cash flow and debt measures don't mean what they do for other companies.
+const FIN_LEND=/^(Banks\b|Credit Services|Mortgage Finance|Capital Markets|Financial Conglomerates)/i, FIN_INS=/^Insurance\b(?!\s*Brokers)/i;
+function finKind(r){ const f=M.fund[r.code]||{}, yi=f.industry||"";
+  if(FIN_LEND.test(yi)){
+    // "Credit Services" and "Capital Markets" also hold payment networks (V, MA) and advisers (EVR, PJT) in the
+    // US, whose free cash flow is real; the exchange's group tells them apart (lenders and brokers sit in
+    // finance, bank and broker groups). On the ASX these industries are lenders, brokers and banks (MQG, ZIP, CCP).
+    if(/^(Credit Services|Capital Markets)/i.test(yi)&&M.id==="US") return /Finance|Bank|Savings|Broker/i.test(r.group||"")?"bank":null;
+    return "bank"; }
+  if(FIN_INS.test(yi)) return "insurer";
+  for(const k of ["bank","insurer"]) if((IND_GROUPS[k][M.id]||[]).includes(r.group)) return k;
+  return null; }
+function industryOf(r,m){ const fk=finKind(r); if(fk) return fk;
+  for(const k of ["reit","resources"]) if((IND_GROUPS[k][M.id]||[]).includes(r.group)) return k;
   if(m&&m.loss&&["Information Technology","Health Care","Communication Services"].includes(r.sector)) return "growth";
   return "general"; }
 const PILLARS=[["v","Value","Cheap against earnings, cash flow, assets and sales"],["g","Growth","How fast revenue and earnings are growing"],["q","Quality","How profitable the business is"],["b","Balance sheet","Debt levels and financial health"]];
@@ -1015,25 +1030,43 @@ function fm(r){
   const f=M.fund[r.code]; if(!f||!(f.v>=2)||!isNum(r.price)) return null; f.__code=r.code;
   const k=isNum(f.fx)?f.fx:null, P=r.price, X=v=>isNum(v)&&k!=null?v*k:null;
   const cap=isNum(r.mcap)&&r.mcap>0?r.mcap:(isNum(f.sharesOutstanding)?f.sharesOutstanding*P:null);
-  const eps=isNum(f.eps_t)?f.eps_t:X(f.trailingEps), feps=isNum(f.feps_t)?f.feps_t:X(f.forwardEps), bvps=isNum(f.bvps_t)?f.bvps_t:X(f.bookValue);
+  const notes=[];   // data problems found here, shown with the company's data confidence
+  const eps=isNum(f.eps_t)?f.eps_t:X(f.trailingEps), bvps=isNum(f.bvps_t)?f.bvps_t:X(f.bookValue);
+  let feps=isNum(f.feps_t)?f.feps_t:X(f.forwardEps);
+  // Forward EPS sometimes arrives in the reporting currency while labelled as the trading currency
+  // (e.g. KYIV: hryvnia shown as US dollars), giving a forward P/E below 1. Drop implausible values.
+  if(isNum(feps)&&feps>0&&((isNum(eps)&&eps>0&&feps/eps>5)||P/feps<2)){ feps=null; notes.push("Forward earnings estimate looks wrong (likely a currency mix-up), so forward P/E is left out"); }
   const debt=X(isNum(f.totalDebt)?f.totalDebt:lastV(f.debt_y)), cash=X(isNum(f.totalCash)?f.totalCash:lastV(f.cash_y));
-  const ebitda=X(f.ebitda), rev=X(isNum(f.totalRevenue)?f.totalRevenue:lastV(f.rev_y)), fcf=X(isNum(f.freeCashflow)?f.freeCashflow:lastV(f.fcf_y));
+  const ebitda=X(f.ebitda), rev=X(isNum(f.totalRevenue)?f.totalRevenue:lastV(f.rev_y));
+  // Yahoo's 12-month ("levered") free cash flow is its own estimate and is sometimes far off the cash-flow
+  // statement (e.g. NFLX: $25.5B against $9.5B reported; AQZ: +A$269M when operating cash flow was A$18M).
+  // Free cash flow can't exceed operating cash flow, so when it does (or it is more than double the last
+  // reported year while revenue hasn't grown anywhere near as much) use the last reported year instead.
+  let fcfRaw=isNum(f.freeCashflow)?f.freeCashflow:lastV(f.fcf_y); const fcfA=lastV(f.fcf_y), revA=lastV(f.rev_y);
+  const fcfBad=isNum(f.freeCashflow)&&((isNum(f.operatingCashflow)&&f.freeCashflow>Math.max(0,f.operatingCashflow)*1.02+1)
+    ||(isNum(fcfA)&&fcfA>0&&f.freeCashflow>2*fcfA&&!(isNum(f.totalRevenue)&&isNum(revA)&&revA>0&&f.totalRevenue>1.5*revA)));
+  if(fcfBad){
+    fcfRaw=isNum(fcfA)?fcfA:null; notes.push(isNum(fcfA)?"Yahoo's 12-month free cash flow doesn't fit the cash-flow statement, so the last reported year is used":"Yahoo's 12-month free cash flow doesn't fit the cash-flow statement, so it is left out"); }
+  const fcf=X(fcfRaw);
   const ev=isNum(cap)?cap+(isNum(debt)?debt:0)-(isNum(cash)?cash:0):null;
-  const m={worst:new Set(),eps,feps,debt,cash,ebitda,rev,fcf,ev,cap,f};
+  const fk=finKind(r);
+  const m={worst:new Set(),eps,feps,debt,cash,ebitda,rev,fcf,ev,cap,f,notes,fin:fk};
   m.loss=isNum(eps)?eps<=0:(isNum(f.profitMargins)?f.profitMargins<=0:null);
   m.pe=isNum(eps)&&eps>0?P/eps:null; if(m.loss) m.worst.add("pe");
   m.fpe=isNum(feps)&&feps>0?P/feps:null;
   m.pb=isNum(bvps)&&bvps>0?P/bvps:null;
   m.evEbitda=isNum(ev)&&isNum(ebitda)&&ebitda>0?ev/ebitda:null; if(isNum(ebitda)&&ebitda<=0) m.worst.add("evEbitda");
   m.evSales=isNum(ev)&&isNum(rev)&&rev>0?ev/rev:null;
-  m.fcfY=isNum(fcf)&&isNum(cap)&&cap>0?fcf/cap:null;
+  // not meaningful for lenders, brokers and insurers (loans, client money and float run through their cash flow)
+  m.fcfY=!fk&&isNum(fcf)&&isNum(cap)&&cap>0?fcf/cap:null;
   m.divY=isNum(f.trailingAnnualDividendYield)?f.trailingAnnualDividendYield:(isNum(f.dividendYield)?(f.dividendYield>0.3?f.dividendYield/100:f.dividendYield):null);
   m.revG=f.revenueGrowth; m.epsG=f.earningsGrowth; m.gSrc=null;
   const pg=periodGrowth(f); if(pg){ if(isNum(pg.rev)) m.revG=pg.rev; if(isNum(pg.ni)) m.epsG=pg.ni; m.gSrc=pg.label; }
   m.mom=momentum(m);
   const ry=(f.rev_y||[]).filter(p=>isNum(p.v)&&p.v>0);
   m.revCagr=ry.length>=3?Math.pow(ry[ry.length-1].v/ry[0].v,1/(ry.length-1))-1:null; m.revYears=ry.length-1;
-  m.roe=f.returnOnEquity; m.roa=f.returnOnAssets; m.gm=f.grossMargins; m.om=f.operatingMargins; m.pm=f.profitMargins;
+  // ROE over 100% means equity is tiny (after buybacks), not that the business is exceptional
+  m.roe=isNum(f.returnOnEquity)&&f.returnOnEquity>1?null:f.returnOnEquity; m.roa=f.returnOnAssets; m.gm=f.grossMargins; m.om=f.operatingMargins; m.pm=f.profitMargins;
   const eq=X(lastV(f.equity_y));
   m.de=isNum(f.debtToEquity)?f.debtToEquity:(isNum(debt)&&isNum(eq)&&eq>0?debt/eq*100:null);
   m.ndEbitda=isNum(debt)&&isNum(cash)&&isNum(ebitda)&&ebitda>0?(debt-cash)/ebitda:null;
@@ -1054,7 +1087,8 @@ function fm(r){
   m.cashBack=isNum(ni)&&ni>0&&isNum(ocf)?ocf/ni:null;
   const om=(f.oi_y||[]).map(p=>{ const rv=(f.rev_y||[]).find(q=>q.p===p.p); return rv&&isNum(rv.v)&&rv.v>0&&isNum(p.v)?{p:p.p,v:p.v/rv.v}:null; }).filter(Boolean);
   m.omNow=om.length>=2?om[om.length-1].v:null; m.omPrev=om.length>=2?om[om.length-2].v:null;
-  m.conf=confidence(f);
+  if(isNum(f.returnOnEquity)&&f.returnOnEquity>1) notes.push("Return on equity is inflated by very small equity (often after big buybacks)");
+  m.conf=confidence(f,notes);
   m.divYm=m.divY;
   m.hist=ownHistory(f,m,r);
   m.ins=f.ins||null; m.insBuy=m.ins?m.ins.buyVal:null;
@@ -1083,7 +1117,7 @@ function ownHistory(f,m,r){ const vh=f.vh; if(!vh) return null; const ind=indust
 const RLAB={pe:"P/E",ps:"price to sales",pb:"price to book"};
 function histText(h){ return h.parts.map(p=>`${RLAB[p.k]} ${num(p.cur,1)} vs ${p.n}-year median ${num(p.med,1)} (range ${num(p.lo,1)}–${num(p.hi,1)})`).join("; "); }
 // How far to trust a company's figures: high, medium or low, with reasons
-function confidence(f){ const why=[], low=[];
+function confidence(f,notes){ const why=[...(notes||[])], low=[];
   if(f.ep&&f.ep.disagree) low.push("Yahoo Finance and Eulerpool disagree on revenue");
   const lp=latestPeriodEnd(f);
   if(lp){ const age=(new Date(M.marketDate+"T00:00:00")-new Date(lp+"T00:00:00"))/864e5; if(age>460) low.push(`Latest figures are from ${perLong(lp.slice(0,7))}`); }
@@ -1364,20 +1398,29 @@ function buffett(r){
   const res={}, val={};
   if(ni.length>=3){ const n=ni.filter(p=>p.v>0).length; res.profit=n===ni.length; val.profit=`Profitable in ${n} of the last ${ni.length} years`; }
   else if(m.loss!=null){ res.profit=!m.loss; val.profit=m.loss?"Loss-making over the last 12 months":"Profitable over the last 12 months (no longer history)"; }
-  const eqm=byP(eq), roes=ni.filter(p=>eqm[p.p]>0).map(p=>p.v/eqm[p.p]);
-  if(roes.length>=3){ const a=avg(roes), lo=Math.min(...roes); res.roe=a>=0.15&&lo>=0.08; val.roe=`Average ${pc1(a)} over ${roes.length} years, lowest ${pc1(lo)}`; }
-  else if(isNum(m.roe)){ res.roe=m.roe>=0.15; val.roe=`${pc1(m.roe)} in the latest year (no longer history)`; }
+  const eqm=byP(eq); let roes=ni.filter(p=>eqm[p.p]>0).map(p=>p.v/eqm[p.p]), roeKind="equity";
+  // Buybacks can shrink equity to almost nothing (or below zero), which makes ROE meaningless
+  // (e.g. HRB 922%). Then judge on return on capital: profit / (equity + debt).
+  if(roes.some(x=>x>1)||ni.some(p=>isNum(eqm[p.p])&&eqm[p.p]<=0)){
+    const dm=byP(ser(f,"debt_y")), roc=ni.filter(p=>isNum(eqm[p.p])&&isNum(dm[p.p])&&eqm[p.p]+dm[p.p]>0).map(p=>p.v/(eqm[p.p]+dm[p.p]));
+    roes=roc; roeKind="capital"; }
+  if(roes.length>=3){ const a=avg(roes), lo=Math.min(...roes); res.roe=a>=0.15&&lo>=0.08;
+    val.roe=(roeKind==="capital"?"Return on capital (equity too small for ROE to mean much): average ":"Average ")+`${pc1(a)} over ${roes.length} years, lowest ${pc1(lo)}`; }
+  else if(roeKind==="equity"&&isNum(m.roe)&&m.roe<=1){ res.roe=m.roe>=0.15; val.roe=`${pc1(m.roe)} in the latest year (no longer history)`; }
   const lastNi=ni.length?ni[ni.length-1].v:null;
   const debtF=isNum(f.totalDebt)?f.totalDebt:lastV(f.debt_y), cashF=isNum(f.totalCash)?f.totalCash:lastV(f.cash_y);
-  if(isNum(debtF)&&isNum(cashF)&&cashF>=debtF){ res.debt=true; val.debt="Net cash: more cash than debt"; }
+  const fk=m.fin;
+  if(fk==="bank"){ val.debt="Not applied: borrowing and deposits are a lender's raw material"; }
+  else if(isNum(debtF)&&isNum(cashF)&&cashF>=debtF){ res.debt=true; val.debt="Net cash: more cash than debt"; }
   else if(isNum(debtF)&&isNum(lastNi)){ if(lastNi<=0){ res.debt=false; val.debt="Loss-making, so debt can't be repaid from profit"; }
     else { const y=debtF/lastNi; res.debt=y<=3; val.debt=`Debt equals ${num(y,1)} years of profit`; } }
   const revm=byP(rev), gms=gp.filter(p=>revm[p.p]>0).map(p=>p.v/revm[p.p]), oms=oi.filter(p=>revm[p.p]>0).map(p=>p.v/revm[p.p]);
   const gmA=gms.length>=3?avg(gms):(isNum(f.grossMargins)?f.grossMargins:null), omA=oms.length>=3?avg(oms):(isNum(f.operatingMargins)?f.operatingMargins:null);
   const steady=oms.length>=3?oms[oms.length-1]>=0.8*avg(oms):true;
-  if(isNum(omA)){ const gmOk=isNum(gmA)&&gmA>0?gmA>=0.40:true; res.moat=gmOk&&omA>=0.15&&steady;
-    val.moat=`Gross margin ${isNum(gmA)&&gmA>0?pc0(gmA):"not reported"}, operating margin ${pc0(omA)}`+(steady?"":", but falling recently"); }
-  if(fcf.length>=3){ const pos=fcf.filter(p=>p.v>0).length, nim=byP(ni), both=fcf.filter(p=>isNum(nim[p.p]));
+  if(isNum(omA)){ const gmOk=fk?true:isNum(gmA)&&gmA>0?gmA>=0.40:true; res.moat=gmOk&&omA>=0.15&&steady;
+    val.moat=(fk?"Operating margin "+pc0(omA)+" (gross margin not applied to financial companies)":`Gross margin ${isNum(gmA)&&gmA>0?pc0(gmA):"not reported"}, operating margin ${pc0(omA)}`)+(steady?"":", but falling recently"); }
+  if(fk){ val.cash="Not applied: a "+(fk==="bank"?"lender's or broker's":"insurer's")+" cash flow mixes in "+(fk==="bank"?"loans and client money":"premiums held for future claims"); }
+  else if(fcf.length>=3){ const pos=fcf.filter(p=>p.v>0).length, nim=byP(ni), both=fcf.filter(p=>isNum(nim[p.p]));
     const sF=both.reduce((a,p)=>a+p.v,0), sN=both.reduce((a,p)=>a+nim[p.p],0), conv=sN>0?sF/sN:null;
     res.cash=pos===fcf.length&&(conv==null||conv>=0.7);
     val.cash=`Positive in ${pos} of ${fcf.length} years`+(conv!=null?`, ${Math.round(conv*100)}% of profit`:""); }
@@ -1388,17 +1431,25 @@ function buffett(r){
   else { const t=fsList(f).find(x=>/new shares/i.test(x[0])); if(t&&t[1]!=null){ res.shares=t[1]===1; val.shares=t[1]===1?"No new shares issued last year":"New shares issued last year"; } }
   // estimated value: 10 years of owner earnings (average free cash flow of the last 3 years) growing at
   // the multi-year revenue growth rate (0–10%), then 3% a year, discounted at 10%; plus net cash.
-  let iv=null, mos=null; const oeF=fcf.length?avg(fcf.slice(-3).map(p=>p.v)):(isNum(f.freeCashflow)?f.freeCashflow:null);
+  // Lenders, brokers and insurers: owner earnings = profit (the lower of the 3-year average and the last 12 months) (their free cash flow
+  // isn't owner earnings), no net-cash add-on (their cash belongs to depositors, clients or policyholders),
+  // and the yield test is on earnings (7%+, i.e. P/E about 14 or less).
+  // If Yahoo's 12-month figure was rejected in fm(), the reported years are used here anyway.
+  let iv=null, mos=null; const niAvg=ni.length?avg(ni.slice(-3).map(p=>p.v)):null, niTtm=isNum(f.netIncomeToCommon)?f.netIncomeToCommon:null;
+  const oeF=fk?(isNum(niAvg)&&isNum(niTtm)?Math.min(niAvg,niTtm):isNum(niAvg)?niAvg:niTtm)   // the lower of the 3-year average and the last 12 months
+    :(fcf.length?avg(fcf.slice(-3).map(p=>p.v)):(isNum(f.freeCashflow)?f.freeCashflow:null));
   if(isNum(oeF)&&k!=null&&isNum(m.cap)&&m.cap>0){ const oe=oeF*k;
     if(oe>0){ const g=Math.max(0,Math.min(0.10,isNum(m.revCagr)?m.revCagr:0)); let pv=0, c=oe;
       for(let t=1;t<=10;t++){ c*=1+g; pv+=c/Math.pow(1.10,t); }
       pv+=c*1.03/(0.10-0.03)/Math.pow(1.10,10);
-      const netCash=(isNum(m.cash)?m.cash:0)-(isNum(m.debt)?m.debt:0); iv=pv+netCash; mos=iv/m.cap-1;
-      res.price=isNum(m.fcfY)&&m.fcfY>=0.05&&mos>=0;
-      val.price=`Free cash flow yield ${isNum(m.fcfY)?pc1(m.fcfY):"—"}; estimated value ${money(iv)} vs market cap ${money(m.cap)}`; }
-    else { res.price=false; val.price="No positive free cash flow to value the business on"; } }
+      const netCash=fk?0:(isNum(m.cash)?m.cash:0)-(isNum(m.debt)?m.debt:0); iv=pv+netCash; mos=iv/m.cap-1;
+      if(fk){ const ey=oe/m.cap; res.price=ey>=0.07&&mos>=0;
+        val.price=`Earnings yield ${pc1(ey)} (lower of 3-year average and latest 12 months' profit; free cash flow doesn't apply); estimated value ${money(iv)} vs market cap ${money(m.cap)}`; }
+      else { res.price=isNum(m.fcfY)&&m.fcfY>=0.05&&mos>=0;
+        val.price=`Free cash flow yield ${isNum(m.fcfY)?pc1(m.fcfY):"—"}; estimated value ${money(iv)} vs market cap ${money(m.cap)}`; } }
+    else { res.price=false; val.price=fk?"No average profit to value the business on":"No positive free cash flow to value the business on"; } }
   const ids=BUFFETT.map(b=>b.id), evaluated=ids.filter(i=>res[i]!=null).length, passed=ids.filter(i=>res[i]===true).length;
-  return {r,m,res,val,passed,evaluated,iv,mos,roeAvg:roes.length>=3?avg(roes):m.roe,debtYrs:isNum(debtF)&&isNum(lastNi)&&lastNi>0?(isNum(cashF)&&cashF>=debtF?0:debtF/lastNi):null,omA};
+  return {r,m,res,val,passed,evaluated,iv,mos,roeKind,roeAvg:roes.length>=3?avg(roes):(roeKind==="equity"&&isNum(m.roe)&&m.roe<=1?m.roe:null),debtYrs:isNum(debtF)&&isNum(lastNi)&&lastNi>0?(isNum(cashF)&&cashF>=debtF?0:debtF/lastNi):null,omA};
 }
 let BC=null;
 function buffettAll(){ if(BC&&BC.key===M.id) return BC; const map=new Map(); rows.forEach(r=>{ const b=buffett(r); if(b&&b.evaluated>=6) map.set(r.code,b); }); BC={key:M.id,map}; return BC; }
@@ -1438,8 +1489,10 @@ function renderBfTable(pass){
     const dots=el("td",null,checkDots(b)); dots.onmousemove=e=>showTip(e,BUFFETT.map(c=>`${b.res[c.id]===true?"✓":b.res[c.id]===false?"✗":"–"} ${c.name}: ${b.val[c.id]||"not enough data"}`).join("\n")); dots.onmouseleave=hideTip;
     tb.append(el("tr",null, el("td",{class:"num",text:b.rank}), el("td",null,codeBtn(r.code)), el("td",{class:"nm",title:r.name},r.name,el("small",{text:`${r.sector}, ${r.cap.toLowerCase()} cap`})),
       dots, el("td",{class:"num"},el("b",{text:`${b.passed} of ${b.evaluated}`})),
-      el("td",{class:"num",text:isNum(b.roeAvg)?pc1(b.roeAvg):"—"}), el("td",{class:"num",text:b.debtYrs===0?"Net cash":isNum(b.debtYrs)?num(b.debtYrs,1):"—"}),
-      el("td",{class:"num",text:isNum(b.omA)?pc0(b.omA):"—"}), el("td",{class:"num "+cls(b.m.fcfY),text:isNum(b.m.fcfY)?pc1(b.m.fcfY):"—"}),
+      el("td",{class:"num",title:b.roeKind==="capital"?"Return on capital: equity is too small for ROE to mean much":"",text:isNum(b.roeAvg)?pc1(b.roeAvg)+(b.roeKind==="capital"?" ROC":""):"—"}),
+      el("td",{class:"num",title:b.m.fin==="bank"?"Not applied to lenders and brokers":"",text:b.m.fin==="bank"?"n/a":b.debtYrs===0?"Net cash":isNum(b.debtYrs)?num(b.debtYrs,1):"—"}),
+      el("td",{class:"num",text:isNum(b.omA)?pc0(b.omA):"—"}),
+      el("td",{class:"num "+cls(b.m.fcfY),title:b.m.fin?"Not meaningful for lenders, brokers and insurers":"",text:b.m.fin?"n/a":isNum(b.m.fcfY)?pc1(b.m.fcfY):"—"}),
       el("td",{class:"num "+(isNum(b.mos)?(b.mos>=0?"up":"down"):""),text:mosText(b.mos)}),
       el("td",{class:"num",text:bare(r.mcap)}))); });
   t.append(tb); $("bftable").replaceChildren(t);
@@ -1814,9 +1867,9 @@ function renderCompany(code){
   // right column: key figures
   if(f){ const debt=mm&&isNum(mm.debt)?mm.debt:null, cash=mm&&isNum(mm.cash)?mm.cash:null;
     const kf=[["P/E",mm&&mm.loss?"Loss":(mm&&isNum(mm.pe)?num(mm.pe,1):"—")],["Forward P/E",mm&&isNum(mm.fpe)?num(mm.fpe,1):"—"],["EV / EBITDA",mm&&isNum(mm.evEbitda)?num(mm.evEbitda,1):"—"],["Price to book",mm&&isNum(mm.pb)?num(mm.pb,2):"—"],
-      ["Free cash flow yield",mm&&isNum(mm.fcfY)?pc1(mm.fcfY):"—"],["Dividend yield",mm&&isNum(mm.divY)?pc1(mm.divY):"—"],["Market cap",money(r.mcap)],["Revenue, 12 months",money(mm?mm.rev:f.totalRevenue)],
+      ["Free cash flow yield",mm&&mm.fin?"Not meaningful (financial company)":mm&&isNum(mm.fcfY)?pc1(mm.fcfY):"—"],["Dividend yield",mm&&isNum(mm.divY)?pc1(mm.divY):"—"],["Market cap",money(r.mcap)],["Revenue, 12 months",money(mm?mm.rev:f.totalRevenue)],
       ["Net debt",isNum(debt)&&isNum(cash)?(debt-cash<0?"Net cash "+money(cash-debt):money(debt-cash)):"—"],["Debt to equity",mm&&isNum(mm.de)?num(mm.de,0)+"%":"—"],
-      ["Return on equity",isNum(f.returnOnEquity)?pc1(f.returnOnEquity):"—"],["Operating margin",isNum(f.operatingMargins)?pc1(f.operatingMargins):"—"]];
+      ["Return on equity",isNum(f.returnOnEquity)?(f.returnOnEquity>1?"Over 100% (very small equity)":pc1(f.returnOnEquity)):"—"],["Operating margin",isNum(f.operatingMargins)?pc1(f.operatingMargins):"—"]];
     const lp=latestPeriod(f);
     if(lp){ kf.push(["Latest results",lp.text]); if(lp.lastFY&&lp.lastFY!==lp.text) kf.push(["Last full year",lp.lastFY]); }
     if(mm&&mm.mom!=null) kf.push(["Latest results vs a year earlier",momText(mm)||"—"]);
