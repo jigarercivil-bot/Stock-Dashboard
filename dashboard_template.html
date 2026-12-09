@@ -969,14 +969,10 @@ const IND={
 const FIN_LEND=/^(Banks\b|Credit Services|Mortgage Finance|Capital Markets|Financial Conglomerates)/i, FIN_INS=/^Insurance\b(?!\s*Brokers)/i;
 function finKind(r){ const f=M.fund[r.code]||{}, yi=f.industry||"";
   if(FIN_LEND.test(yi)){
-    // "Credit Services" and "Capital Markets" also hold payment networks (V, MA) and advisers (EVR, PJT), whose
-    // free cash flow is real. US: the exchange's group tells them apart (lenders and brokers sit in finance,
-    // bank and broker groups; V and MA in business services). ASX: keep them as normal companies when
-    // 3 years of free cash flow track profit.
+    // "Credit Services" and "Capital Markets" also hold payment networks (V, MA) and advisers (EVR, PJT) in the
+    // US, whose free cash flow is real; the exchange's group tells them apart (lenders and brokers sit in
+    // finance, bank and broker groups). On the ASX these industries are lenders, brokers and banks (MQG, ZIP, CCP).
     if(/^(Credit Services|Capital Markets)/i.test(yi)&&M.id==="US") return /Finance|Bank|Savings|Broker/i.test(r.group||"")?"bank":null;
-    if(/^(Credit Services|Capital Markets)/i.test(yi)){ const nim={}; (f.ni_y||[]).forEach(p=>{ if(isNum(p.v)) nim[p.p]=p.v; });
-      const both=(f.fcf_y||[]).filter(p=>isNum(p.v)&&isNum(nim[p.p])).slice(-3), sN=both.reduce((a,p)=>a+nim[p.p],0), sF=both.reduce((a,p)=>a+p.v,0);
-      if(both.length>=3&&sN>0&&sF/sN>=0.6&&sF/sN<=1.5) return null; }
     return "bank"; }
   if(FIN_INS.test(yi)) return "insurer";
   for(const k of ["bank","insurer"]) if((IND_GROUPS[k][M.id]||[]).includes(r.group)) return k;
