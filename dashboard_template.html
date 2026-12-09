@@ -1035,7 +1035,7 @@ function fm(r){
   let feps=isNum(f.feps_t)?f.feps_t:X(f.forwardEps);
   // Forward EPS sometimes arrives in the reporting currency while labelled as the trading currency
   // (e.g. KYIV: hryvnia shown as US dollars), giving a forward P/E below 1. Drop implausible values.
-  if(isNum(feps)&&feps>0&&((isNum(eps)&&eps>0&&feps/eps>5)||P/feps<1.5)){ feps=null; notes.push("Forward earnings estimate looks wrong (likely a currency mix-up), so forward P/E is left out"); }
+  if(isNum(feps)&&feps>0&&((isNum(eps)&&eps>0&&feps/eps>5)||P/feps<2)){ feps=null; notes.push("Forward earnings estimate looks wrong (likely a currency mix-up), so forward P/E is left out"); }
   const debt=X(isNum(f.totalDebt)?f.totalDebt:lastV(f.debt_y)), cash=X(isNum(f.totalCash)?f.totalCash:lastV(f.cash_y));
   const ebitda=X(f.ebitda), rev=X(isNum(f.totalRevenue)?f.totalRevenue:lastV(f.rev_y));
   // Yahoo's 12-month ("levered") free cash flow is its own estimate and is sometimes far off the cash-flow
