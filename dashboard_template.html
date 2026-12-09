@@ -1418,8 +1418,8 @@ function buffett(r){
   const revm=byP(rev), gms=gp.filter(p=>revm[p.p]>0).map(p=>p.v/revm[p.p]), oms=oi.filter(p=>revm[p.p]>0).map(p=>p.v/revm[p.p]);
   const gmA=gms.length>=3?avg(gms):(isNum(f.grossMargins)?f.grossMargins:null), omA=oms.length>=3?avg(oms):(isNum(f.operatingMargins)?f.operatingMargins:null);
   const steady=oms.length>=3?oms[oms.length-1]>=0.8*avg(oms):true;
-  if(isNum(omA)){ const gmOk=isNum(gmA)&&gmA>0?gmA>=0.40:true; res.moat=gmOk&&omA>=0.15&&steady;
-    val.moat=`Gross margin ${isNum(gmA)&&gmA>0?pc0(gmA):"not reported"}, operating margin ${pc0(omA)}`+(steady?"":", but falling recently"); }
+  if(isNum(omA)){ const gmOk=fk?true:isNum(gmA)&&gmA>0?gmA>=0.40:true; res.moat=gmOk&&omA>=0.15&&steady;
+    val.moat=(fk?"Operating margin "+pc0(omA)+" (gross margin not applied to financial companies)":`Gross margin ${isNum(gmA)&&gmA>0?pc0(gmA):"not reported"}, operating margin ${pc0(omA)}`)+(steady?"":", but falling recently"); }
   if(fk){ val.cash="Not applied: a "+(fk==="bank"?"lender's or broker's":"insurer's")+" cash flow mixes in "+(fk==="bank"?"loans and client money":"premiums held for future claims"); }
   else if(fcf.length>=3){ const pos=fcf.filter(p=>p.v>0).length, nim=byP(ni), both=fcf.filter(p=>isNum(nim[p.p]));
     const sF=both.reduce((a,p)=>a+p.v,0), sN=both.reduce((a,p)=>a+nim[p.p],0), conv=sN>0?sF/sN:null;
