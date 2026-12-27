@@ -183,6 +183,9 @@ dialog::backdrop{background:rgba(5,9,18,.62);backdrop-filter:blur(3px)}
 .viewcount{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:9px 13px;font-size:13px;font-weight:600;color:var(--text-2)}
 .viewcount[hidden]{display:none!important}
 .momtag{font-weight:700;font-size:12.5px;white-space:nowrap}
+.rwrap{display:inline-flex;flex-direction:column;gap:3px;min-width:74px;cursor:help} .rwrap small{color:var(--text-2);font-size:11.5px;white-space:nowrap}
+.rmini{position:relative;display:block;width:70px;height:6px;border-radius:3px;background:linear-gradient(90deg,var(--down-soft),var(--panel-2),var(--up-soft));border:1px solid var(--line)}
+.rdot{position:absolute;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--text);box-shadow:0 0 0 2px var(--panel)}
 .loadmsg{margin:18px 0;padding:14px 18px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text-2);font-weight:600}
 .loadmsg[hidden]{display:none}
 .newtag{display:inline-block;font-size:11px;font-weight:800;color:var(--brass-ink);background:var(--brass);border-radius:6px;padding:1px 6px;margin-right:6px;vertical-align:1px}
@@ -862,7 +865,7 @@ function render52(list){
   $("newHi").replaceChildren(moverTable(hi.slice(0,15),{extra:["52-week high",r=>price(r.hi52)],showCap:true,empty:"No new highs today."}));
   $("newLo").replaceChildren(moverTable(lo.slice(0,15),{extra:["52-week low",r=>price(r.lo52)],showCap:true,empty:"No new lows today."})); }
 
-const ALLCOLS=[["code","Code"],["name","Company"],["sector","Sector"],["cap","Size"],["price","Price","num"],["chg","Today","num"],["d5","5 days","num"],["m1","1 month","num"],["ytd","Year to date","num"],["turnover","Turnover","num"],["relvol","Rel. volume","num"],["offhi","Off 52w high","num"],["mcap","Market cap","num"]];
+const ALLCOLS=[["code","Code"],["name","Company"],["sector","Sector"],["cap","Size"],["price","Price","num"],["chg","Today","num"],["d5","5 days","num"],["m1","1 month","num"],["ytd","Year to date","num"],["turnover","Turnover","num"],["relvol","Rel. volume","num"],["lo52","52w low","num"],["hi52","52w high","num"],["offhi","Off 52w high","num"],["mcap","Market cap","num"]];
 const HDR=k=> (k==="turnover"||k==="mcap")? ` (${CUR})` : "";
 function renderAll(list){
   const k=S.sortKey,d=S.sortDir;
@@ -877,6 +880,7 @@ function renderAll(list){
     el("td",{text:r.sector}), el("td",null,el("span",{class:"pill",text:r.cap})), el("td",{class:"num",text:price(r.price)}),
     el("td",{class:"num"},chgNode(r.traded?r.chg:null)), el("td",{class:"num "+cls(r.d5),text:pct(r.d5,1)}), el("td",{class:"num "+cls(r.m1),text:pct(r.m1,1)}),
     el("td",{class:"num "+cls(r.ytd),text:pct(r.ytd,1)}), el("td",{class:"num",text:bare(r.turnover)}), el("td",{class:"num",text:isNum(r.relvol)?r.relvol.toFixed(1)+"×":"—"}),
+    el("td",{class:"num",text:price(r.lo52)}), el("td",{class:"num",text:price(r.hi52)}),
     el("td",{class:"num",text:pct(r.offhi,1)}), el("td",{class:"num",text:bare(r.mcap)}))));
   t.append(tb); $("allTbl").replaceChildren(L.length?t:el("div",{class:"empty",text:"Nothing matches your filters."}));
   const p=$("pager"); p.replaceChildren(); const prev=el("button",{class:"iconbtn",text:"Previous"}), next=el("button",{class:"iconbtn",text:"Next"});
@@ -933,6 +937,12 @@ function barChart(series,w,label,extra){
     const tv=sv("text",{x:cx,y:p.v>=0?y-5:Y(0)-5,"font-size":10.5,"font-weight":600,fill:"var(--text-2)","text-anchor":"middle"}); tv.textContent=money(p.v).replace(CUR,""); s.append(tv);
     const tl=sv("text",{x:cx,y:h-6,"font-size":11,fill:"var(--muted)","text-anchor":"middle"}); tl.textContent=p.latest?"Latest":perLab(p.p); if(p.latest) tl.setAttribute("font-weight",700); s.append(tl); });
   box.append(s); return box; }
+// Where today's price sits in its 52-week range: a small bar plus "x% above low / below high"
+function rangePos(r){ return isNum(r.hi52)&&isNum(r.lo52)&&r.hi52>r.lo52&&isNum(r.price)?Math.max(0,Math.min(100,(r.price-r.lo52)/(r.hi52-r.lo52)*100)):null; }
+function rangeMini(r){ const p=rangePos(r); if(p==null) return el("span",{class:"mut",text:"—"});
+  const bar=el("span",{class:"rmini"},el("span",{class:"rdot",style:`left:${p}%`}));
+  const txt=p>=97?"at high":p<=3?"at low":isNum(r.offhi)&&p>=50?`${pct(Math.abs(r.offhi),0).replace("+","")} off high`:isNum(r.offlo)?`${pct(r.offlo,0).replace("+","")} above low`:"";
+  return el("span",{class:"rwrap",title:`52-week low ${CUR}${price(r.lo52)}, high ${CUR}${price(r.hi52)}, now ${CUR}${price(r.price)}`},bar,el("small",{text:txt})); }
 function stat(k,v,c){ return el("div",{class:"stat"},el("div",{class:"k",text:k}),el("div",{class:"v "+(c||""),text:v})); }
 const lastV=s=>{ const v=(s||[]).filter(p=>isNum(p.v)); return v.length?v[v.length-1].v:null; };
 function links(r,f){ const c=r.code;
@@ -1021,7 +1031,7 @@ const VF_NUM=[ // id, label, metric, kind, scale
   ["maxPE","Max P/E","pe","max",1],["maxEVE","Max EV / EBITDA","evEbitda","max",1],["maxPB","Max price to book","pb","max",1],
   ["maxPEG","Max PEG ratio","peg","max",1],["minFcfY","Min free cash flow yield, %","fcfY","min",100],["minRevG","Min revenue growth, %","revG","min",100],
   ["minROE","Min return on equity, %","roe","min",100],["maxDE","Max debt to equity, %","de","max",1],["minNetCash","Min net cash, % of market cap","netCash","min",100],
-  ["minF","Min F-score (0–9)","fscore","min",1],["maxOffHi","At least this % below 52-week high","offhi","off",1],
+  ["minF","Min F-score (0–9)","fscore","min",1],["maxOffHi","At least this % below 52-week high","offhi","off",1],["maxOffLo","Within this % of 52-week low","offlo","offlo",1],
   ["minDiv","Min dividend yield, %","divY","min",100],["maxPayout","Max payout ratio, %","payout","max",100],["minM3","Min 3-month return, %","m3","rmin",1],["minRunway","Min cash runway, months (if burning cash)","runway","runway",1],["maxDil","Max share count growth a year, %","dil","dilmax",100]];
 const VF_BOOL=[["belowHist","Cheaper than its own 5-year median"],["insBuy","Insider buying, last 90 days (US)"],["profit","Profitable only"],["fcfPos","Positive free cash flow"],["improving","Latest results improving"],["noRed","No red flags"],["hideLow","Hide doubtful data"],["onlyNew","Only new since your last visit"]];
 const defaultVF=()=>({preset:"balanced",w:{...PRESETS[0].w},f:{hideLow:true},rel:"sector",page:0,sortKey:"score",sortDir:-1});
@@ -1217,6 +1227,7 @@ function composite(it){ const w=S.vf.w; let s=0,t=0,n=0,need=0;
 function passes(it){ const f=S.vf.f, m=it.m;
   for(const [id,,metric,kind,scale] of VF_NUM){ const lim=f[id]; if(!isNum(lim)) continue;
     if(kind==="off"){ if(!(isNum(it.r.offhi)&&it.r.offhi<=-lim)) return false; continue; }
+    if(kind==="offlo"){ if(!(isNum(it.r.offlo)&&it.r.offlo<=lim)) return false; continue; }
     if(kind==="rmin"){ if(!(isNum(it.r[metric])&&it.r[metric]>=lim)) return false; continue; }
     if(kind==="runway"){ if(isNum(m.runway)&&m.runway<lim) return false; continue; }
     if(kind==="dilmax"){ if(isNum(m.dil)&&m.dil*100>lim) return false; continue; }
@@ -1301,8 +1312,8 @@ function renderScatter(pass){
   host.append(s); }
 
 const VCOLS=[["rank","#","num"],["code","Code"],["name","Company"],["score","Score"],["v","Value","num"],["g","Growth","num"],["q","Quality","num"],["b","Balance","num"],
-  ["pe","P/E","num"],["fcfY","FCF yield","num"],["revG","Revenue growth","num"],["mom","Latest results"],["de","Debt / equity","num"],["fscore","F-score","num"],["flags","Flags"]];
-function vval(it,k){ if(k==="rank"||k==="score") return it[k]; if("vgqb".includes(k)&&k.length===1) return it.ps[k]; if(k==="code"||k==="name") return it.r[k]; if(k==="offhi") return it.r.offhi; if(k==="flags") return it.fl.red.length; return it.m[k]; }
+  ["pe","P/E","num"],["fcfY","FCF yield","num"],["revG","Revenue growth","num"],["mom","Latest results"],["rng","52-week range"],["de","Debt / equity","num"],["fscore","F-score","num"],["flags","Flags"]];
+function vval(it,k){ if(k==="rank"||k==="score") return it[k]; if("vgqb".includes(k)&&k.length===1) return it.ps[k]; if(k==="code"||k==="name") return it.r[k]; if(k==="offhi") return it.r.offhi; if(k==="rng") return rangePos(it.r); if(k==="flags") return it.fl.red.length; return it.m[k]; }
 function renderVTable(pass){
   const k=S.vf.sortKey,d=S.vf.sortDir;
   const L=k==="score"&&d<0?pass:[...pass].sort((a,b)=>{ const x=vval(a,k),y=vval(b,k); if(x==null&&y==null) return 0; if(x==null) return 1; if(y==null) return -1; return (typeof x==="string"?x.localeCompare(y):x-y)*d; });
@@ -1327,6 +1338,7 @@ function renderVTable(pass){
       el("td",{class:"num",text:m.loss?"Loss":fmtM("pe",m.pe)}), el("td",{class:"num "+cls(m.fcfY),text:fmtM("fcfY",m.fcfY)}),
       el("td",{class:"num "+cls(m.revG),text:fmtM("revG",m.revG)}),
       el("td",{title:momText(m)},m.mom==null?"—":el("span",{class:"momtag "+(m.mom>0?"up":m.mom<0?"down":"mut")},m.mom>0?"▲ ":m.mom<0?"▼ ":"",MOM[m.mom])),
+      el("td",null,rangeMini(r)),
       el("td",{class:"num",text:fmtM("de",m.de)}),
       el("td",{class:"num",text:isNum(m.fscore)?`${m.fscore} of ${m.fmax}`:"—"}), ftd)); });
   t.append(tb); $("vtable").replaceChildren(t);
@@ -1758,8 +1770,12 @@ function renderBrief(){
   const wl=(WATCH[M.id]||[]).map(c=>byCode.get(c)).filter(Boolean).filter(r=>(r.traded&&Math.abs(r.chg)>=5)||(AU&&mainAnn(r.code)));
   card("Your watchlist","Stocks you follow that moved 5% or more or had news.",wl,r=>{ const a=AU?mainAnn(r.code):null; return compactRow(r,r.traded?pct(r.chg,1):"",a?`${a.kind}: ${a.head}`:""); },
     (WATCH[M.id]||[]).length?"Nothing notable in your watchlist today.":"Star stocks on their company page to follow them here.");
-  if(!AU){ const bo=list.filter(r=>r.newhi&&(r.relvol||0)>=1.5).sort((a,b)=>b.chg-a.chg);
-    card("Breakouts to a 52-week high","New one-year high on above-average volume.",bo,r=>compactRow(r,pct(r.chg,1),`52-week high ${CUR}${price(r.hi52)}`),"No breakouts today."); }
+  { const hi=list.filter(r=>r.newhi).sort((a,b)=>(b.relvol||0)-(a.relvol||0)||b.chg-a.chg);
+    card("New 52-week highs",`${hi.length} stock${hi.length===1?"":"s"} set a new one-year high today; busiest trading first.`,hi,
+      r=>compactRow(r,pct(r.chg,1),`High ${CUR}${price(r.hi52)}${isNum(r.relvol)&&r.relvol>=1.5?`, ${r.relvol.toFixed(1)}× usual volume`:""}`),"No new 52-week highs today.");
+    const lo=list.filter(r=>r.newlo).sort((a,b)=>(b.mcap||0)-(a.mcap||0));
+    card("New 52-week lows",`${lo.length} stock${lo.length===1?"":"s"} fell to a new one-year low today; largest first. Worth a look if the business is sound.`,lo,
+      r=>compactRow(r,pct(r.chg,1),`Low ${CUR}${price(r.lo52)}, ${pct(Math.abs(r.offhi),0).replace("+","")} below its high`),"No new 52-week lows today."); }
   host.append(el("section",null,sectionHead("Watch tomorrow",`What's lined up for the next session (${dayLabel(nx)}), and today's moves worth a second look`),el("div",{class:"wgrid"},...cards)));
 
   // biggest moves
@@ -1845,7 +1861,9 @@ function renderCompany(code){
   const draw=()=>{ const n=ranges.find(x=>x[0]===cur)[1]; lineChart(chartHost,pts.slice(-n-1),Math.max(280,chartHost.clientWidth)); };
   ranges.forEach(([lab])=>{ const bt=el("button",{"aria-pressed":String(lab===cur),text:lab}); bt.onclick=()=>{ cur=lab; [...seg.children].forEach(c=>c.setAttribute("aria-pressed",String(c.textContent===cur))); draw(); }; seg.append(bt); });
   L.append(el("section",{class:"panel"},el("div",{class:"sechead"},el("h2",{text:"Price"}),seg),chartHost,
-    el("div",{class:"stats"},stat("5 days",pct(r.d5),cls(r.d5)),stat("1 month",pct(r.m1),cls(r.m1)),stat("3 months",pct(r.m3),cls(r.m3)),stat("Year to date",pct(r.ytd),cls(r.ytd)))));
+    el("div",{class:"stats"},stat("5 days",pct(r.d5),cls(r.d5)),stat("1 month",pct(r.m1),cls(r.m1)),stat("3 months",pct(r.m3),cls(r.m3)),stat("Year to date",pct(r.ytd),cls(r.ytd)),
+      stat("52-week low",isNum(r.lo52)?`${CUR}${price(r.lo52)}`:"—"),stat("52-week high",isNum(r.hi52)?`${CUR}${price(r.hi52)}`:"—"),
+      stat("From the high",isNum(r.offhi)?pct(r.offhi,1):"—",cls(r.offhi)))));
   later.push(draw);
   // strengths and risks
   if(it||b){ const S1=[],R1=[];
@@ -1912,10 +1930,10 @@ function renderWatch(){ const host=$("view-watch"); host.replaceChildren(); cons
   $("lede").textContent=codes.length?`${codes.length} ${M.name} stock${codes.length>1?"s":""} you follow. Saved in this browser on this device.`:"Star a stock on its company page to follow it here. Your watchlist is saved in this browser on this device.";
   if(!codes.length){ host.append(el("div",{class:"panel empty",text:"Your watchlist is empty. Use the search box (Ctrl K), open a company and click Add to watchlist."})); return; }
   const vc=scoreAll(), byIt=new Map(vc.items.map(x=>[x.r.code,x])), bc=buffettAll().map;
-  const t=el("table"),hr=el("tr"); ["","Company","Today",`Price (${CUR})`,"5 days","1 month","Value · Growth · Quality · Balance","Buffett","Flags",M.id==="AU"?"Latest news":"Sector"].forEach((h,i)=>hr.append(el("th",{class:[2,3,4,5,7].includes(i)?"num":"",text:h}))); t.append(el("thead",null,hr));
+  const t=el("table"),hr=el("tr"); ["","Company","Today",`Price (${CUR})`,"5 days","1 month","52-week range","Value · Growth · Quality · Balance","Buffett","Flags",M.id==="AU"?"Latest news":"Sector"].forEach((h,i)=>hr.append(el("th",{class:[2,3,4,5,7].includes(i)?"num":"",text:h}))); t.append(el("thead",null,hr));
   const tb=el("tbody"); codes.map(c=>byCode.get(c)).sort((a,b)=>Math.abs(b.chg||0)-Math.abs(a.chg||0)).forEach(r=>{ const x=byIt.get(r.code), b=bc.get(r.code), a=M.id==="AU"?mainAnn(r.code):null;
     tb.append(el("tr",null,el("td",null,starBtn(r.code)),el("td",{class:"nm"},codeBtn(r.code),el("small",{text:r.name})),el("td",{class:"num"},chgNode(r.traded?r.chg:null)),el("td",{class:"num",text:price(r.price)}),
-      el("td",{class:"num "+cls(r.d5),text:pct(r.d5,1)}),el("td",{class:"num "+cls(r.m1),text:pct(r.m1,1)}),
+      el("td",{class:"num "+cls(r.d5),text:pct(r.d5,1)}),el("td",{class:"num "+cls(r.m1),text:pct(r.m1,1)}),el("td",null,rangeMini(r)),
       el("td",null,...(x?["v","g","q","b"].map(p=>scChip(x.ps[p])):[el("span",{class:"mut",text:"No financials yet"})])),
       el("td",{class:"num",text:b?`${b.passed} of ${b.evaluated}`:"—"}),el("td",null,x&&x.fl.red.length?el("span",{class:"flagtxt down",text:`${x.fl.red.length} red`,title:x.fl.red.join("\n")}):el("span",{class:"mut",text:x?"None":"—"})),
       el("td",{class:"why"},a?annTag(a.kind):null,a?el("small",{text:a.head}):el("span",{class:"mut",text:M.id==="AU"?"No announcement today":r.sector})))); });
