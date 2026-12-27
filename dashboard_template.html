@@ -805,12 +805,12 @@ function codeBtn(code){ return el("button",{class:"code",text:code,onclick:()=>o
 function moverTable(list,opts={}){
   if(!list.length) return el("div",{class:"empty",text:opts.empty||"Nothing matches your filters."});
   const t=el("table"), hr=el("tr");
-  [["Code"],["Company"],["Change","num"],["Price","num"],[`Turnover (${CUR})`,"num opt t"],[opts.extra?opts.extra[0]:`Market cap (${CUR})`,"num opt"]].forEach(([h,c])=>hr.append(el("th",{class:c,text:h})));
+  [["Code"],["Company"],["Change","num"],["Price","num"],...(opts.extra?[[opts.extra[0],"num"]]:[]),[`Turnover (${CUR})`,"num opt t"],[`Market cap (${CUR})`,opts.extra?"num":"num opt"]].forEach(([h,c])=>hr.append(el("th",{class:c,text:h})));
   t.append(el("thead",null,hr)); const tb=el("tbody");
   list.forEach(r=> tb.append(el("tr",null, el("td",null,codeBtn(r.code)),
-    el("td",{class:"nm",title:r.name}, r.name, el("small",{text: opts.showCap? r.sector : r.group})),
-    el("td",{class:"num"},chgNode(r.chg)), el("td",{class:"num",text:price(r.price)}), el("td",{class:"num opt t",text:bare(r.turnover)}),
-    el("td",{class:"num opt",text: opts.extra? opts.extra[1](r) : bare(r.mcap)}))));
+    el("td",{class:"nm",title:r.name}, r.name, el("small",{text: (opts.showCap? r.sector : r.group)+(opts.extra&&isNum(r.mcap)?`, market cap ${money(r.mcap)}`:"")})),
+    el("td",{class:"num"},chgNode(r.chg)), el("td",{class:"num",text:price(r.price)}), opts.extra?el("td",{class:"num",text:opts.extra[1](r)}):null,
+    el("td",{class:"num opt t",text:bare(r.turnover)}), el("td",{class:opts.extra?"num":"num opt",text:bare(r.mcap)}))));
   t.append(tb); return t; }
 
 function renderSectors(list){
@@ -1772,10 +1772,10 @@ function renderBrief(){
     (WATCH[M.id]||[]).length?"Nothing notable in your watchlist today.":"Star stocks on their company page to follow them here.");
   { const hi=list.filter(r=>r.newhi).sort((a,b)=>(b.relvol||0)-(a.relvol||0)||b.chg-a.chg);
     card("New 52-week highs",`${hi.length} stock${hi.length===1?"":"s"} set a new one-year high today; busiest trading first.`,hi,
-      r=>compactRow(r,pct(r.chg,1),`High ${CUR}${price(r.hi52)}${isNum(r.relvol)&&r.relvol>=1.5?`, ${r.relvol.toFixed(1)}× usual volume`:""}`),"No new 52-week highs today.");
+      r=>compactRow(r,pct(r.chg,1),`High ${CUR}${price(r.hi52)}, market cap ${money(r.mcap)}${isNum(r.relvol)&&r.relvol>=1.5?`, ${r.relvol.toFixed(1)}× usual volume`:""}`),"No new 52-week highs today.");
     const lo=list.filter(r=>r.newlo).sort((a,b)=>(b.mcap||0)-(a.mcap||0));
     card("New 52-week lows",`${lo.length} stock${lo.length===1?"":"s"} fell to a new one-year low today; largest first. Worth a look if the business is sound.`,lo,
-      r=>compactRow(r,pct(r.chg,1),`Low ${CUR}${price(r.lo52)}, ${pct(Math.abs(r.offhi),0).replace("+","")} below its high`),"No new 52-week lows today."); }
+      r=>compactRow(r,pct(r.chg,1),`Low ${CUR}${price(r.lo52)}, market cap ${money(r.mcap)}, ${pct(Math.abs(r.offhi),0).replace("+","")} below its high`),"No new 52-week lows today."); }
   host.append(el("section",null,sectionHead("Watch tomorrow",`What's lined up for the next session (${dayLabel(nx)}), and today's moves worth a second look`),el("div",{class:"wgrid"},...cards)));
 
   // biggest moves
