@@ -1038,6 +1038,7 @@ const defaultVF=()=>({preset:"balanced",w:{...PRESETS[0].w},f:{hideLow:true},rel
 
 function fm(r){
   const f=M.fund[r.code]; if(!f||!(f.v>=2)||!isNum(r.price)) return null; f.__code=r.code;
+  if(isFund(f)) return null;   // funds and trusts: company scores don't apply
   const k=isNum(f.fx)?f.fx:null, P=r.price, X=v=>isNum(v)&&k!=null?v*k:null;
   const cap=isNum(r.mcap)&&r.mcap>0?r.mcap:(isNum(f.sharesOutstanding)?f.sharesOutstanding*P:null);
   const notes=[];   // data problems found here, shown with the company's data confidence
@@ -1134,9 +1135,12 @@ function confidence(f,notes){ const why=[...(notes||[])], low=[];
   else low.push("No dated financial statements on file");
   if(f.fetched&&f.fetched!=="mock"&&(new Date(M.marketDate+"T00:00:00")-new Date(f.fetched+"T00:00:00"))/864e5>30) why.push(`Financials last checked ${dshort(f.fetched)}`);
   const x=(M.results||[]).find(r=>r.code===f.__code&&r.status==="pending"); if(x) why.push("New results lodged, figures not yet updated");
+  const fl=f.q&&f.q.filed&&f.q.filed.latest;
+  if(fl&&lp&&!x&&(new Date(fl.period+"T00:00:00")-new Date(lp+"T00:00:00"))/864e5>20) why.push(`SEC shows a newer report (${fl.form} for ${perLong(fl.period.slice(0,7))}, filed ${dshort(fl.date)}); figures not yet updated`);
   if(f.q&&f.q.rows&&f.q.rows.length>=4&&isNum(f.totalRevenue)&&f.totalRevenue>0){ const t=f.q.rows.slice(-4);
     if(t.every(r=>isNum(r.rev))){ const ttm=t.reduce((a,r)=>a+r.rev,0)*1e6; if(Math.abs(ttm/f.totalRevenue-1)>0.15) why.push("Yahoo Finance and SEC filings differ on revenue"); } }
   return low.length?{lvl:"low",why:[...low,...why]}:why.length?{lvl:"medium",why}:{lvl:"high",why:[]}; }
+function isFund(f){ return !!(f&&f.q&&f.q.filed&&f.q.filed.fund); }
 function latestPeriodEnd(f){ const ends=[]; const d=fromEpoch(f.mostRecentQuarter); if(d) ends.push(d.toISOString().slice(0,10));
   const ry=(f.rev_y||f.ni_y||[]); if(ry.length) ends.push(ry[ry.length-1].p+"-28");
   if(f.ep&&f.ep.ok&&f.ep.rows&&f.ep.rows.length) ends.push(f.ep.rows[f.ep.rows.length-1].p);
@@ -1638,7 +1642,7 @@ function resBanner(code,f){ const x=resFor(code); if(!x) return null;
     return b; }
   if(x.status==="updated"&&x.updatedOn&&daysBetween(x.updatedOn,M.marketDate)<=7)
     return el("div",{class:"resbar ok",style:"color:var(--up)"},ic('<path d="M5 12l5 5L20 7"/>'),
-      el("div",null,el("b",{text:`Updated with the ${x.kind.toLowerCase()} lodged ${dshort(x.lodged)}`}),
+      el("div",null,el("b",{text:`Updated with the ${x.kind.charAt(0).toLowerCase()+x.kind.slice(1)} lodged ${dshort(x.lodged)}`}),
         el("span",{class:"sub",text:`Figures now include ${per?per.text.charAt(0).toLowerCase()+per.text.slice(1):"the new period"}. `}),link));
   return null; }
 // Half-year results from Eulerpool (ASX), shown only when they pass the cross-checks
@@ -1841,6 +1845,7 @@ function renderCompany(code){
     el("div",{class:"cactions"},starBtn(code,true),el("button",{class:"iconbtn big",type:"button",text:"Add to portfolio",onclick:()=>{ go("portfolio"); setTimeout(()=>{ const i=$("pf-code"); if(i){ i.value=code; $("pf-qty").focus(); } },50); }}))));
   if(a) host.append(el("div",{class:"annbar"},annTag(a.kind),el("span",null,el("b",{text:`Today ${a.t}: `}),a.head),el("a",{href:`https://www.asx.com.au/markets/trade-our-cash-market/announcements.${code.toLowerCase()}`,target:"_blank",rel:"noopener",text:"Read on ASX ↗"})));
   const rb=resBanner(code,f); if(rb) host.append(rb);
+  if(isFund(f)) host.append(el("div",{class:"resbar pend",style:"color:var(--brass)"},el("div",null,el("b",{text:"A fund or trust, not an operating company"}),el("span",{class:"sub",text:"It reports to the SEC as an investment fund, so company scores, Discover and the Buffett checks don't apply. Prices and moves still show."}))));
   const halt=(M.halts||[]).find(h=>h.code===code); if(halt) host.append(el("div",{class:"annbar warnbar"},el("span",{class:"pill",text:halt.kind==="halt"?"Trading halt":"Suspended"}),el("span",{text:`Since ${dayLabel(new Date(halt.since+"T00:00:00"))}. `+(halt.resumeBy?`Due back by ${dayLabel(new Date(halt.resumeBy+"T00:00:00"))} at the latest.`:"No date given to resume.")})));
   // dials
   if(it){ const pc=p=>isNum(it.ps[p])?Math.round(it.ps[p]):null, rel=it.pk==="__all"?"the market":"its sector";

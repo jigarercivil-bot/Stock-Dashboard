@@ -48,7 +48,7 @@ for mk in mkts:
     print("missing fields:", dict(miss))
     out = collections.defaultdict(list)
     if mk == "US":
-        tick = a.sec_ticker_map(); cik_of = {t: c for c, t in tick.items()}
+        cik_of = a.sec_cik_of()
         t_end = time.time() + 25 * 60
         for i, (c, f) in enumerate(sorted(fund.items())):
             if time.time() > t_end:

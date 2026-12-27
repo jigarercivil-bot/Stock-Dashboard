@@ -1449,11 +1449,29 @@ def sec_quarters(facts: dict) -> dict | None:
     return {"rows": rows, "fetched": datetime.now().strftime("%Y-%m-%d")}
 
 
+REPORT_FORMS = {"10-Q", "10-K", "10-Q/A", "10-K/A", "10-KT", "20-F", "20-F/A", "40-F", "40-F/A"}
+FUND_FORMS = {"N-CSR", "N-CSRS", "N-CSR/A", "N-CSRS/A", "N-PORT", "NPORT-P", "N-2"}
+
+
+def sec_latest_filing(sub: dict) -> dict:
+    """Newest periodic report in a company's SEC filing list, and whether it files like a fund."""
+    r = (sub or {}).get("filings", {}).get("recent", {})
+    best, forms = None, set()
+    for form, rep_, fil in zip(r.get("form", []), r.get("reportDate", []), r.get("filingDate", [])):
+        forms.add(form)
+        if form in REPORT_FORMS and rep_ and (best is None or rep_ > best["period"]):
+            best = {"form": form, "period": rep_, "date": fil}
+    out = {"latest": best}
+    if best is None and forms & FUND_FORMS:
+        out["fund"] = True
+    return out
+
+
 def gather_sec_quarters(codes: list[str], force: dict, minutes: float) -> dict:
     """Quarterly figures for US companies from the SEC's company facts, refreshed when they file."""
     SECQ_DIR.mkdir(parents=True, exist_ok=True)
     try:
-        cik_of = {t: c for c, t in sec_ticker_map().items()}
+        cik_of = sec_cik_of()
     except Exception as e:  # noqa: BLE001
         log(f"  SEC quarters skipped: {e}")
         return {}
@@ -1472,7 +1490,7 @@ def gather_sec_quarters(codes: list[str], force: dict, minutes: float) -> dict:
             continue
         stale = d is None or (time.time() - fp.stat().st_mtime) / 86400 > SECQ_TTL_DAYS \
             or str(d.get("fetched", "")) < os.environ.get("REFRESH_SINCE", "").strip()
-        if stale or (c in force and str((d or {}).get("fetched", "")) < force[c]):
+        if stale or (c in force and str((d or {}).get("fetched", "")) < force[c]) or (d is not None and "filed" not in d):
             need.append(c)
     need.sort(key=lambda c: (c not in force, c in have))
     t_end, got, failed = time.time() + minutes * 60, 0, 0
@@ -1480,25 +1498,34 @@ def gather_sec_quarters(codes: list[str], force: dict, minutes: float) -> dict:
         if time.time() > t_end:
             log(f"  SEC quarters: time limit reached after {got}; the rest come on the next runs")
             break
+        today = datetime.now().strftime("%Y-%m-%d")
         try:
-            facts = _sec_get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik_of[c]:010d}.json").json()
-            d = sec_quarters(facts) or {"rows": [], "fetched": datetime.now().strftime("%Y-%m-%d")}
-            (SECQ_DIR / f"{c}.json").write_text(json.dumps(d))
-            have[c] = d
-            got += 1
+            filed = sec_latest_filing(_sec_get(f"https://data.sec.gov/submissions/CIK{cik_of[c]:010d}.json").json())
+        except Exception as e:  # noqa: BLE001
+            filed = {}
+            if failed <= 5:
+                log(f"  SEC filings list {c}: {e}")
+        try:
+            d = {"rows": [], "fetched": today}
+            if not filed.get("fund"):
+                facts = _sec_get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik_of[c]:010d}.json").json()
+                d = sec_quarters(facts) or d
         except Exception as e:  # noqa: BLE001
             failed += 1
-            if "404" in str(e):          # no XBRL facts (e.g. some foreign filers): don't retry for a while
-                (SECQ_DIR / f"{c}.json").write_text(json.dumps({"rows": [], "fetched": datetime.now().strftime("%Y-%m-%d")}))
-            elif failed <= 5:
+            if "404" not in str(e) and failed <= 5:
                 log(f"  SEC quarters {c}: {e}")
+        d["filed"] = filed
+        (SECQ_DIR / f"{c}.json").write_text(json.dumps(d))
+        have[c] = d
+        got += 1
     n = sum(1 for d in have.values() if d.get("rows"))
-    log(f"  SEC quarters: {got} fetched this run, {n} companies with quarterly figures")
+    log(f"  SEC quarters: {got} fetched this run, {n} companies with quarterly figures, "
+        f"{sum(1 for d in have.values() if (d.get('filed') or {}).get('fund'))} funds")
     for c in os.environ.get("SECQ_LOG_CODES", "AAPL,MSFT,JPM,XOM,KO,NVDA").split(","):
         d = have.get(c)
         if d and d.get("rows"):
             log("    " + c + ": " + "; ".join(f"{r['p']} rev {r['rev']} ni {r['ni']} ocf {r['ocf']}" for r in d["rows"][-5:]))
-    return {c: d for c, d in have.items() if d.get("rows")}
+    return {c: d for c, d in have.items() if d.get("rows") or d.get("filed")}
 
 
 # ------------------------------------------------ US insider trades (SEC Form 4) ---
@@ -1555,7 +1582,7 @@ def sec_insiders(market_date, codes: set[str], minutes: float) -> dict:
     except Exception:  # noqa: BLE001
         st = {}
     done, tx = set(st.get("days_done") or []), st.get("tx") or {}
-    tick = sec_ticker_map()
+    allt = sec_tickers_by_cik()
     day0 = pd.Timestamp(market_date)
     days = [day0 - pd.Timedelta(days=i) for i in range(INS_DAYS + 1)]
     days = [d for d in days if d.weekday() < 5 and d.strftime("%Y-%m-%d") not in done]
@@ -1576,10 +1603,12 @@ def sec_insiders(market_date, codes: set[str], minutes: float) -> dict:
             if (line.split() or [""])[0] != "4":
                 continue
             mt = re.search(r"\s(\d{4,10})\s+(\d{8}|\d{4}-\d{2}-\d{2})\s+(edgar/\S+)\s*$", line)
-            if mt and tick.get(int(mt.group(1))) in codes:
-                files[mt.group(3)] = tick[int(mt.group(1))]
+            if mt:
+                mine = [t for t in allt.get(int(mt.group(1)), []) if t in codes]
+                if mine:
+                    files[mt.group(3)] = mine
         complete = True
-        for fn, code in files.items():
+        for fn, mine in files.items():
             acc = fn.rsplit("/", 1)[-1].replace(".txt", "")
             if acc in seen:
                 continue
@@ -1588,11 +1617,11 @@ def sec_insiders(market_date, codes: set[str], minutes: float) -> dict:
                 break
             try:
                 for x in parse_form4(_sec_get(f"https://www.sec.gov/Archives/{fn}").text):
-                    c = tick.get(int(x.pop("cik") or 0))
-                    if c != code:                    # only the issuer's own filing counts
-                        continue
+                    issuer = set(allt.get(int(x.pop("cik") or 0), []))
                     x["acc"] = acc
-                    tx.setdefault(code, []).append(x)
+                    for code in mine:
+                        if code in issuer:             # only the issuer's own filing counts
+                            tx.setdefault(code, []).append(dict(x))
                 seen.add(acc)
                 files_done += 1
             except Exception as e:  # noqa: BLE001
@@ -1711,23 +1740,36 @@ def results_payload(state: dict) -> list[dict]:
     return sorted(rows, key=lambda r: (r["lodged"], r["code"]), reverse=True)
 
 
-def sec_ticker_map() -> dict:
-    """CIK (int) -> ticker, cached for a week."""
-    f = CACHE / "sec_tickers.json"
+def sec_tickers_by_cik() -> dict:
+    """CIK (int) -> every ticker the SEC lists for it (share classes such as GOOGL/GOOG), cached for a week."""
+    f = CACHE / "sec_tickers_all.json"
     if f.exists() and time.time() - f.stat().st_mtime < 7 * 86400:
         return {int(k): v for k, v in json.loads(f.read_text()).items()}
     j = _sec_get("https://www.sec.gov/files/company_tickers.json").json()
     out = {}
     for row in j.values():
-        out.setdefault(int(row["cik_str"]), str(row["ticker"]).upper().replace("-", "."))
+        t = str(row["ticker"]).upper().replace("-", ".")
+        out.setdefault(int(row["cik_str"]), [])
+        if t not in out[int(row["cik_str"])]:
+            out[int(row["cik_str"])].append(t)
     CACHE.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(out))
     return out
 
 
+def sec_ticker_map() -> dict:
+    """CIK (int) -> main ticker."""
+    return {c: v[0] for c, v in sec_tickers_by_cik().items() if v}
+
+
+def sec_cik_of() -> dict:
+    """Ticker -> CIK, every share class included."""
+    return {t: c for c, v in sec_tickers_by_cik().items() for t in v}
+
+
 def sec_results(market_date, days_back: int) -> list[dict]:
     """Quarterly and annual reports filed with the SEC over the last few days (EDGAR daily form index)."""
-    tick = sec_ticker_map()
+    allt = sec_tickers_by_cik()
     out, day = [], pd.Timestamp(market_date)
     for i in range(days_back + 1):
         d = day - pd.Timedelta(days=i)
@@ -1747,13 +1789,13 @@ def sec_results(market_date, days_back: int) -> list[dict]:
             mt = re.search(r"\s(\d{4,10})\s+(\d{8}|\d{4}-\d{2}-\d{2})\s+(edgar/\S+)\s*$", line)
             if not mt:
                 continue
-            code = tick.get(int(mt.group(1)))
-            if not code:
+            codes_ = allt.get(int(mt.group(1))) or []
+            if not codes_:
                 continue
             fn = mt.group(3)
             acc = fn.rsplit("/", 1)[-1].replace(".txt", "")
             link = f"https://www.sec.gov/Archives/{fn.rsplit('/', 1)[0]}/{acc.replace('-', '')}/{acc}-index.htm"
-            out.append({"code": code, "date": f"{d:%Y-%m-%d}", "kind": SEC_FORMS[form], "url": link})
+            out += [{"code": code, "date": f"{d:%Y-%m-%d}", "kind": SEC_FORMS[form], "url": link} for code in codes_]
     log(f"  SEC filings: {len(out)} quarterly or annual reports over {days_back + 1} days")
     return out
 
@@ -1951,6 +1993,9 @@ def mock_market(mkt: str, n: int, seed: int) -> dict:
             ends = ["2024-09-30", "2024-12-31", "2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"]
             f["q"] = {"fetched": today, "rows": [{"p": e, "rev": round(base * (0.85 + 0.03 * j), 1), "ni": round(base * 0.15 * (0.9 + 0.04 * j), 1),
                                                    "ocf": round(base * 0.2, 1), "cash": round(base * 1.4, 1), "debt": round(base * 2, 1)} for j, e in enumerate(ends)]}
+            f["q"]["filed"] = {"latest": {"form": "10-K" if i % 7 == 3 else "10-Q", "period": "2026-12-31" if i % 7 == 3 else "2026-09-30", "date": "2026-12-15"}}
+            if i == 5:
+                f["q"]["filed"] = {"latest": None, "fund": True}
     if mkt == "AU":   # Eulerpool half-years: one good, one that fails the check, one with a source disagreement
         for i, c in enumerate(list(fund)[:30]):
             f = fund[c]; ry = f.get("rev_y") or []
