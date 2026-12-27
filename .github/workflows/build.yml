@@ -23,6 +23,10 @@ on:
         description: "Minutes per market for fetching financials (40 normally; up to 300 for a catch-up)"
         default: "40"
         required: false
+      refresh_since:
+        description: "Full refresh: refetch every company's financials fetched before this date (YYYY-MM-DD). Leave empty normally."
+        default: ""
+        required: false
 
 permissions:
   contents: read
@@ -79,6 +83,7 @@ jobs:
         env:
           SEC_CONTACT: ${{ secrets.SEC_CONTACT }}
           EULERPOOL_API_KEY: ${{ secrets.EULERPOOL_API_KEY }}
+          REFRESH_SINCE: ${{ inputs.refresh_since }}
           EP_MINUTES: ${{ inputs.fund_minutes && '120' || '25' }}
           SECQ_MINUTES: ${{ inputs.fund_minutes && '150' || '30' }}
           INS_MINUTES: ${{ inputs.fund_minutes && '100' || '12' }}

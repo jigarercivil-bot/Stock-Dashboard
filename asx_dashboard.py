@@ -558,12 +558,17 @@ def gather_fundamentals(m: pd.DataFrame, cfg: dict, watch: set[str], full: bool,
     movers = pick_fund_targets(m, cfg, watch)
     codes = list(dict.fromkeys(movers + screen_universe(m, cfg)))
     res, need = {}, []
+    since = os.environ.get("REFRESH_SINCE", "").strip()   # full refresh: anything fetched before this date
     for c in codes:
         d, fresh = load_cached_fund(ymap[c])
         if d:
             res[c] = d
+            if since and str(d.get("fetched", "")) < since:
+                fresh = False
         if not fresh:
             need.append(c)
+    if since:
+        log(f"  full refresh: refetching everything fetched before {since} ({len(need)} companies)")
     mset = set(movers)
     # companies with new reports, unless their saved figures were fetched after the report came out
     fset = {c for c in (force or {}) if c in set(codes) and str((res.get(c) or {}).get("fetched", "")) < force[c]}
@@ -1318,7 +1323,8 @@ def gather_eulerpool(codes: list[str], fund: dict, force: set[str], minutes: flo
         if d:
             have[c] = d
         age = (time.time() - fp.stat().st_mtime) / 86400 if fp.exists() else 1e9
-        if not d or age > EP_TTL_DAYS or (c in force and age > 0.5):
+        if not d or age > EP_TTL_DAYS or (c in force and age > 0.5) \
+                or str(d.get("fetched", "")) < os.environ.get("REFRESH_SINCE", "").strip():
             need.append(c)
     need.sort(key=lambda c: (c not in force, c in have))
     s, t_end, got, failed = requests.Session(), time.time() + minutes * 60, 0, 0
@@ -1464,7 +1470,8 @@ def gather_sec_quarters(codes: list[str], force: dict, minutes: float) -> dict:
             have[c] = d
         if c not in cik_of:
             continue
-        stale = d is None or (time.time() - fp.stat().st_mtime) / 86400 > SECQ_TTL_DAYS
+        stale = d is None or (time.time() - fp.stat().st_mtime) / 86400 > SECQ_TTL_DAYS \
+            or str(d.get("fetched", "")) < os.environ.get("REFRESH_SINCE", "").strip()
         if stale or (c in force and str((d or {}).get("fetched", "")) < force[c]):
             need.append(c)
     need.sort(key=lambda c: (c not in force, c in have))
